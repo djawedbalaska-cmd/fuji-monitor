@@ -25,6 +25,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -91,7 +92,6 @@ class UvcSource internal constructor(
 
     override val propertyEvents: Flow<CameraProperty> = emptyFlow()
 
-    private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
     private val sessionLock = Any()
 
     @Volatile
@@ -101,6 +101,10 @@ class UvcSource internal constructor(
     private var qualityPreset: QualityPreset = QualityPreset.HIGH
 
     private val _fps = MutableStateFlow(DEFAULT_FPS)
+
+    /** Non-null only when the original reader must keep emitting at the negotiated fps. */
+    @Volatile
+    private var frameRateOverride: Float? = null
 
     override suspend fun connect(): Result<Unit> = withContext(ioDispatcher) {
         if (_connectionState.value == ConnectionState.Connected) return@withContext Result.success(Unit)
@@ -118,22 +122,13 @@ class UvcSource internal constructor(
         requester.registerDetachListener(::onDetached)
 
         var adapter: UvcCameraAdapter? = null
-        var reader: UvcFrameReader? = null
         val started = runCatching {
             val camera = cameraFactory(connection.fileDescriptor).also { adapter = it }
-            val modes = camera.supportedModes().filter { it.format != StreamFormat.OTHER }
-            val selected = chooseMode(modes, qualityPreset)
-                ?: error("No renderable UVC stream mode available")
-            val frameReader = frameReaderFactory(
-                Size(selected.width, selected.height),
-                selected.fps.toFloat(),
-                ::emitFrame,
-            ).also { reader = it }
-            val negotiated = camera.start(frameReader.surface, selected)
+            val active = startSession(camera, connection, qualityPreset)
             synchronized(sessionLock) {
-                session = Session(camera, connection, frameReader, negotiated)
+                session = active
             }
-            publish(negotiated)
+            publish(active.mode)
         }
         started.fold(
             onSuccess = {
@@ -141,7 +136,6 @@ class UvcSource internal constructor(
                 Result.success(Unit)
             },
             onFailure = { error ->
-                runCatching { reader?.close() }
                 runCatching { adapter?.stop(); adapter?.close() }
                 runCatching { connection.close() }
                 requester.unregister()
@@ -160,7 +154,12 @@ class UvcSource internal constructor(
         _connectionState.value = ConnectionState.Disconnected
         if (active != null) {
             // stop()/close() are blocking USB operations; never run them on Main.
-            scope.launch { release(active) }
+            // A per-release scope is cancelled when release completes, so dropping the source
+            // does not leave a live IO coroutine or HandlerThread behind.
+            val releaseScope = CoroutineScope(SupervisorJob() + ioDispatcher)
+            releaseScope.launch {
+                release(active)
+            }.invokeOnCompletion { releaseScope.cancel() }
         }
     }
 
@@ -173,24 +172,19 @@ class UvcSource internal constructor(
             val restarted = runCatching {
                 active.adapter.stop()
                 active.reader.close()
-                val modes = active.adapter.supportedModes()
-                    .filter { it.format != StreamFormat.OTHER }
-                val selected = chooseMode(modes, preset)
-                    ?: error("No renderable UVC stream mode available")
-                val reader = frameReaderFactory(
-                    Size(selected.width, selected.height),
-                    selected.fps.toFloat(),
-                    ::emitFrame,
-                )
-                val negotiated = active.adapter.start(reader.surface, selected)
+                val next = startSession(active.adapter, active.connection, preset)
                 synchronized(sessionLock) {
-                    session = Session(active.adapter, active.connection, reader, negotiated)
+                    if (session === active) session = next
                 }
-                publish(negotiated)
+                publish(next.mode)
             }
             restarted.fold(
                 onSuccess = { Result.success(Unit) },
                 onFailure = { error ->
+                    synchronized(sessionLock) {
+                        if (session === active) session = null
+                    }
+                    release(active)
                     _connectionState.value = ConnectionState.Error(
                         error.message ?: "UVC stream restart failed",
                     )
@@ -211,11 +205,72 @@ class UvcSource internal constructor(
     }
 
     private fun emitFrame(frame: PreviewFrame) {
-        _frames.tryEmit(frame)
+        val fallbackFps = frameRateOverride
+        _frames.tryEmit(
+            if (fallbackFps != null && fallbackFps != frame.frameRate) {
+                frame.copy(frameRate = fallbackFps)
+            } else {
+                frame
+            },
+        )
     }
 
     private fun publish(mode: StreamMode) {
         _fps.value = mode.fps.toFloat()
+    }
+
+    /**
+     * Starts a stream and reconciles the requested mode with the mode droiduvc negotiated.
+     * The reader must be built from the negotiated binding; otherwise frames would be
+     * labelled with the requested size/fps while capabilities reported the negotiated fps.
+     */
+    private fun startSession(
+        camera: UvcCameraAdapter,
+        connection: UsbDeviceConnection,
+        preset: QualityPreset,
+    ): Session {
+        val modes = camera.supportedModes().filter { it.format != StreamFormat.OTHER }
+        val selected = chooseMode(modes, preset)
+            ?: error("No renderable UVC stream mode available")
+
+        var selectedReader: UvcFrameReader? = null
+        var replacementReader: UvcFrameReader? = null
+        frameRateOverride = null
+        try {
+            val initialReader = frameReaderFactory(
+                Size(selected.width, selected.height),
+                selected.fps.toFloat(),
+                ::emitFrame,
+            ).also { selectedReader = it }
+            val negotiated = camera.start(initialReader.surface, selected)
+            var activeReader: UvcFrameReader = initialReader
+            frameRateOverride = null
+
+            if (modeBindingDiffers(selected, negotiated)) {
+                try {
+                    val replacement = frameReaderFactory(
+                        Size(negotiated.width, negotiated.height),
+                        negotiated.fps.toFloat(),
+                        ::emitFrame,
+                    ).also { replacementReader = it }
+                    camera.start(replacement.surface, negotiated)
+                    activeReader = replacement
+                    replacementReader = null
+                    initialReader.close()
+                    selectedReader = null
+                } catch (_: Throwable) {
+                    runCatching { replacementReader?.close() }
+                    replacementReader = null
+                    // Keep the original reader, but label its frames with the negotiated fps.
+                    frameRateOverride = negotiated.fps.toFloat()
+                }
+            }
+            return Session(camera, connection, activeReader, negotiated)
+        } catch (error: Throwable) {
+            runCatching { replacementReader?.close() }
+            runCatching { selectedReader?.close() }
+            throw error
+        }
     }
 
     private fun release(active: Session) {
@@ -248,6 +303,11 @@ class UvcSource internal constructor(
         private const val TAG = "UvcSource"
         private const val MEDIUM_AREA = 1280 * 720
         private const val MIN_STREAM_FPS = 30
+
+        private fun modeBindingDiffers(requested: StreamMode, negotiated: StreamMode): Boolean =
+            requested.width != negotiated.width ||
+                requested.height != negotiated.height ||
+                requested.fps != negotiated.fps
 
         /**
          * MJPEG wins whenever the camera offers it; YUYV is the fallback. OTHER modes cannot

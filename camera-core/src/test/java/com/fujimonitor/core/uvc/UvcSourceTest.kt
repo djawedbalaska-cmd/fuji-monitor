@@ -109,13 +109,106 @@ class UvcSourceTest {
         assertEquals(frame.size.width * frame.size.height, frame.pixels.size)
     }
 
+    @Test
+    fun negotiated_mode_drives_emitted_frames() = runTest {
+        val negotiated = StreamMode(StreamFormat.MJPEG, 1280, 720, 30)
+        val adapter = FakeCameraAdapter(negotiatedMode = negotiated)
+        val readers = mutableListOf<FakeFrameReader>()
+        val source = testSource(FakePermissionRequester(), adapter, readers)
+
+        assertTrue(source.connect().isSuccess)
+
+        val frame = source.frames.first()
+        assertEquals(Size(1280, 720), frame.size)
+        assertEquals(30f, frame.frameRate, 0.001f)
+        assertEquals(30f, source.capabilities.fps, 0.001f)
+        assertEquals(2, adapter.startCalls)
+        assertEquals(StreamMode(StreamFormat.MJPEG, 1920, 1080, 60), adapter.startedModes[0])
+        assertEquals(negotiated, adapter.startedModes[1])
+        assertEquals(2, readers.size)
+        assertEquals(1, readers[0].closeCalls)
+        assertEquals(0, readers[1].closeCalls)
+    }
+
+    @Test
+    fun negotiated_fps_is_fallback_when_reader_restart_fails() = runTest {
+        val negotiated = StreamMode(StreamFormat.MJPEG, 1280, 720, 30)
+        val adapter = FakeCameraAdapter(negotiatedMode = negotiated, failOnStart = 2)
+        val readers = mutableListOf<FakeFrameReader>()
+        val source = testSource(FakePermissionRequester(), adapter, readers)
+
+        assertTrue(source.connect().isSuccess)
+        readers[0].emit()
+
+        val frame = source.frames.first { it.frameRate == 30f }
+        assertEquals(30f, frame.frameRate, 0.001f)
+        assertEquals(30f, source.capabilities.fps, 0.001f)
+        assertEquals(2, adapter.startCalls)
+        assertEquals(2, readers.size)
+        assertEquals(0, readers[0].closeCalls)
+        assertEquals(1, readers[1].closeCalls)
+    }
+
+    @Test
+    fun set_quality_restart_failure_clears_session_and_releases_resources() = runTest {
+        val adapter = FakeCameraAdapter(failOnStart = 2)
+        val readers = mutableListOf<FakeFrameReader>()
+        val source = testSource(FakePermissionRequester(), adapter, readers)
+        assertTrue(source.connect().isSuccess)
+
+        val failed = source.setQuality(QualityPreset.LOW)
+
+        assertTrue(failed.isFailure)
+        assertTrue(source.connectionState.first() is ConnectionState.Error)
+        assertEquals(1, adapter.closeCalls)
+        assertEquals(2, readers[0].closeCalls)
+        val startsAfterFailure = adapter.startCalls
+
+        assertTrue(source.setQuality(QualityPreset.MEDIUM).isSuccess)
+        assertEquals(startsAfterFailure, adapter.startCalls)
+    }
+
+    @Test
+    fun choose_mode_medium_prefers_closest_area() {
+        assertEquals(
+            StreamMode(StreamFormat.MJPEG, 1280, 720, 30),
+            UvcSource.chooseMode(
+                listOf(
+                    StreamMode(StreamFormat.YUYV, 3840, 2160, 60),
+                    StreamMode(StreamFormat.MJPEG, 640, 360, 30),
+                    StreamMode(StreamFormat.MJPEG, 1280, 720, 30),
+                    StreamMode(StreamFormat.MJPEG, 1920, 1080, 60),
+                ),
+                QualityPreset.MEDIUM,
+            ),
+        )
+    }
+
+    @Test
+    fun choose_mode_high_falls_back_to_highest_fps_below_30() {
+        assertEquals(
+            StreamMode(StreamFormat.MJPEG, 640, 360, 24),
+            UvcSource.chooseMode(
+                listOf(
+                    StreamMode(StreamFormat.YUYV, 3840, 2160, 15),
+                    StreamMode(StreamFormat.MJPEG, 1920, 1080, 15),
+                    StreamMode(StreamFormat.MJPEG, 640, 360, 24),
+                ),
+                QualityPreset.HIGH,
+            ),
+        )
+    }
+
     private fun testSource(
         requester: FakePermissionRequester,
         adapter: FakeCameraAdapter,
+        readers: MutableList<FakeFrameReader> = mutableListOf(),
     ): UvcSource = UvcSource(
         requester = requester,
         cameraFactory = { adapter },
-        frameReaderFactory = { size, fps, sink -> FakeFrameReader(size, fps, sink) },
+        frameReaderFactory = { size, fps, sink ->
+            FakeFrameReader(size, fps, sink).also { readers += it }
+        },
         ioDispatcher = Dispatchers.IO,
     )
 }
@@ -151,7 +244,10 @@ private class FakePermissionRequester(
     }
 }
 
-private class FakeCameraAdapter : UvcCameraAdapter {
+private class FakeCameraAdapter(
+    private val negotiatedMode: StreamMode? = null,
+    private val failOnStart: Int? = null,
+) : UvcCameraAdapter {
     val modes = listOf(
         StreamMode(StreamFormat.YUYV, 3840, 2160, 60),
         StreamMode(StreamFormat.MJPEG, 640, 360, 30),
@@ -163,38 +259,52 @@ private class FakeCameraAdapter : UvcCameraAdapter {
         private set
     var stopCalls: Int = 0
         private set
+    var closeCalls: Int = 0
+        private set
     var commandCalls: Int = 0
         private set
 
     override fun supportedModes(): List<StreamMode> = modes
+
     override fun start(surface: Surface, mode: StreamMode): StreamMode {
         startCalls++
         startedModes += mode
-        return mode
+        if (startCalls == failOnStart) error("simulated UVC start failure")
+        return negotiatedMode ?: mode
     }
 
     override fun stop() {
         stopCalls++
     }
 
-    override fun close() = Unit
+    override fun close() {
+        closeCalls++
+    }
 }
 
 private class FakeFrameReader(
-    size: Size,
-    fps: Float,
-    sink: (PreviewFrame) -> Unit,
+    private val size: Size,
+    private val fps: Float,
+    private val sink: (PreviewFrame) -> Unit,
 ) : UvcFrameReader {
     override val surface: Surface = Surface(SurfaceTexture(1))
+    var closeCalls: Int = 0
+        private set
 
     init {
+        emit()
+    }
+
+    fun emit() {
         val pixels = IntArray(size.width * size.height) { index ->
             (0xFF shl 24) or (index and 0xFFFFFF)
         }
         sink(PreviewFrame(size, pixels, timestampUs = 1_000L, frameRate = fps))
     }
 
-    override fun close() = Unit
+    override fun close() {
+        closeCalls++
+    }
 }
 
 private fun fakeUvcDevice(): UsbDevice =
