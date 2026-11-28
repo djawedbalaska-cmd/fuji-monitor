@@ -7,7 +7,6 @@ import com.fujimonitor.core.Size
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
-import java.nio.IntBuffer
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 
@@ -38,9 +37,15 @@ class GlFrameRenderer : GLSurfaceView.Renderer, FrameRenderer {
     private var positionHandle = 0
     private var texCoordHandle = 0
     private var textureHandle = 0
+    @Volatile
     private var viewport = Size(1, 1)
     private var textureSize = Size(0, 0)
+
+    @Volatile
     private var lastFrameSize: Size? = null
+
+    // Reused across frames; grown only when a larger frame arrives.
+    private var pixelBytes: ByteBuffer = ByteBuffer.allocateDirect(0).order(ByteOrder.LITTLE_ENDIAN)
 
     private val vertices: FloatBuffer = newFloatBuffer(8)
     private val texCoords: FloatBuffer = newFloatBuffer(8).apply {
@@ -68,6 +73,8 @@ class GlFrameRenderer : GLSurfaceView.Renderer, FrameRenderer {
         require(frame.pixels.size >= frame.size.width * frame.size.height) {
             "Frame pixel array is too small for ${frame.size.width}x${frame.size.height}"
         }
+        // Publish geometry before the frame so tap mapping never sees a zero-area rect.
+        displayedRect = FrameGeometry.fit(frame.size, viewport)
         pendingFrame = frame
         surface?.requestRender()
     }
@@ -111,6 +118,8 @@ class GlFrameRenderer : GLSurfaceView.Renderer, FrameRenderer {
         viewport = Size(width.coerceAtLeast(1), height.coerceAtLeast(1))
         GLES20.glViewport(0, 0, viewport.width, viewport.height)
         lastFrameSize?.let(::updateVertices)
+        // A frame may have arrived before the surface existed; force its first draw.
+        surface?.requestRender()
     }
 
     override fun onDrawFrame(gl: GL10?) {
@@ -126,7 +135,7 @@ class GlFrameRenderer : GLSurfaceView.Renderer, FrameRenderer {
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texture)
         GLES20.glUniform1i(textureHandle, 0)
 
-        val pixels = IntBuffer.wrap(frame.pixels)
+        val pixels = copyPixels(frame)
         if (frame.size == textureSize) {
             GLES20.glTexSubImage2D(
                 GLES20.GL_TEXTURE_2D, 0, 0, 0,
@@ -156,6 +165,7 @@ class GlFrameRenderer : GLSurfaceView.Renderer, FrameRenderer {
     /** Deletes GL objects on the thread that owns the context. */
     fun release() {
         surface?.queueEvent {
+            pendingFrame = null
             if (texture != 0) {
                 val textures = intArrayOf(texture)
                 GLES20.glDeleteTextures(1, textures, 0)
@@ -186,6 +196,23 @@ class GlFrameRenderer : GLSurfaceView.Renderer, FrameRenderer {
             )
         )
         vertices.flip()
+    }
+
+    /**
+     * Copies exactly the visible pixels into the reusable LITTLE_ENDIAN byte buffer, so the
+     * texture upload has an explicit byte layout and ignores any padding in [PreviewFrame.pixels].
+     */
+    private fun copyPixels(frame: PreviewFrame): ByteBuffer {
+        val count = frame.size.width * frame.size.height
+        val byteCount = count * Int.SIZE_BYTES
+        if (pixelBytes.capacity() < byteCount) {
+            pixelBytes = ByteBuffer.allocateDirect(byteCount).order(ByteOrder.LITTLE_ENDIAN)
+        }
+        pixelBytes.clear()
+        pixelBytes.asIntBuffer().put(frame.pixels, 0, count)
+        pixelBytes.position(0)
+        pixelBytes.limit(byteCount)
+        return pixelBytes
     }
 
     private fun compileShader(type: Int, source: String): Int {
@@ -223,7 +250,8 @@ class GlFrameRenderer : GLSurfaceView.Renderer, FrameRenderer {
             uniform sampler2D uTexture;
             varying vec2 vTexCoord;
             void main() {
-                // ARGB_8888 Ints are stored little-endian as B,G,R,A bytes in the texture.
+                // ARGB ints are written LITTLE_ENDIAN, so their bytes reach GL_RGBA as B,G,R,A.
+                // Swizzle them back to R,G,B,A; GL_UNSIGNED_BYTE reads these bytes directly.
                 gl_FragColor = texture2D(uTexture, vTexCoord).bgra;
             }
         """.trimIndent()

@@ -3,7 +3,11 @@ package com.fujimonitor.monitor.render
 import androidx.compose.ui.geometry.Offset
 import com.fujimonitor.core.Size
 
-/** Axis-aligned rectangle in viewport coordinates (left/top inclusive, right/bottom exclusive). */
+/**
+ * Axis-aligned rectangle in viewport coordinates. [left] and [top] are the leading edges;
+ * [right] and [bottom] are the geometric trailing edges, so a point lying on `right`/`bottom`
+ * maps to `1f` in [FrameGeometry.mapPoint].
+ */
 data class Rect(val left: Float, val top: Float, val right: Float, val bottom: Float)
 
 /**
