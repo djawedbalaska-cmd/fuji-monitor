@@ -36,6 +36,7 @@ import com.fujimonitor.app.monitor.MonitorScreen
 import com.fujimonitor.app.monitor.MonitorViewModel
 import com.fujimonitor.app.session.MonitorForegroundService
 import com.fujimonitor.app.session.MonitorService
+import com.fujimonitor.app.session.ScreenOnSessionController
 import com.fujimonitor.app.session.SourceSwitcher
 import com.fujimonitor.core.ConnectionState
 import com.fujimonitor.core.demo.DemoSource
@@ -57,6 +58,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var switcher: SourceSwitcher
     private lateinit var store: OverlayLayoutStore
     private lateinit var monitorService: MonitorService
+    private lateinit var screenOnPreference: ScreenOnSessionController
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -64,12 +66,13 @@ class MainActivity : ComponentActivity() {
         switcher = SourceSwitcher(store)
         monitorService = (application as? MonitorApp)?.monitorService
             ?: MonitorService(applicationContext)
+        screenOnPreference = ScreenOnSessionController(monitorService)
 
         setContent {
             SourcePickerScreen(
                 switcher = switcher,
                 store = store,
-                monitorService = monitorService,
+                screenOnPreference = screenOnPreference,
                 onWifiSelected = {
                     requestPermissions.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION))
                     switcher.switch(WifiFujiSource(JniFujiNative(), WifiConnector(this)))
@@ -88,8 +91,9 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         if (isFinishing) {
             stopMonitoringService()
-            monitorService.releaseScreenOn()
+            screenOnPreference.onSessionStopped()
         }
+        switcher.close()
         super.onDestroy()
     }
 
@@ -101,7 +105,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun stopMonitoringService() {
-        stopService(Intent(this, MonitorForegroundService::class.java))
+        val intent = Intent(this, MonitorForegroundService::class.java).apply {
+            action = MonitorForegroundService.ACTION_STOP
+        }
+        startService(intent)
     }
 
     private companion object {
@@ -118,7 +125,7 @@ class MainActivity : ComponentActivity() {
 fun SourcePickerScreen(
     switcher: SourceSwitcher,
     store: OverlayLayoutStore,
-    monitorService: MonitorService,
+    screenOnPreference: ScreenOnSessionController,
     onWifiSelected: () -> Unit,
     onUvcSelected: () -> Unit,
     onDemoSelected: () -> Unit,
@@ -128,7 +135,7 @@ fun SourcePickerScreen(
     val source by switcher.source.collectAsState()
     val connection by source.connectionState.collectAsState(initial = ConnectionState.Disconnected)
     var sessionActive by remember { mutableStateOf(false) }
-    var screenOn by remember { mutableStateOf(false) }
+    val screenOn by screenOnPreference.enabled.collectAsState()
     val scope = rememberCoroutineScope()
 
     fun connect() {
@@ -137,13 +144,13 @@ fun SourcePickerScreen(
 
     fun startSession() {
         onStartSession()
+        screenOnPreference.onSessionStarted()
         sessionActive = true
     }
 
     fun stopSession() {
         onStopSession()
-        monitorService.releaseScreenOn()
-        screenOn = false
+        screenOnPreference.onSessionStopped()
         sessionActive = false
         scope.launch(Dispatchers.IO) { source.disconnect() }
     }
@@ -179,11 +186,7 @@ fun SourcePickerScreen(
                 FilterChip(
                     selected = screenOn,
                     enabled = sessionActive,
-                    onClick = {
-                        val enabled = !screenOn
-                        monitorService.acquireScreenOn(enabled)
-                        screenOn = enabled
-                    },
+                    onClick = { screenOnPreference.setEnabled(!screenOn) },
                     label = { Text("Screen stays on") },
                 )
             }

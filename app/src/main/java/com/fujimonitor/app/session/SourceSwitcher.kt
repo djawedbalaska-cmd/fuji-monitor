@@ -7,6 +7,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -41,5 +42,14 @@ class SourceSwitcher internal constructor(
         _source.value = source
         if (previous === source) return
         scope.launch { previous.disconnect() }
+    }
+
+    /**
+     * Cancels all deferred disconnects. Call from the owning Activity's `onDestroy()` so a
+     * long-lived switcher never keeps a coroutine scope alive after its session is gone.
+     * Publishing a new source is still allowed; no further background work is scheduled.
+     */
+    fun close() {
+        scope.cancel()
     }
 }

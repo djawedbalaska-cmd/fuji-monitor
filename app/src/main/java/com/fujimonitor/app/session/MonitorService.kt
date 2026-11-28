@@ -11,7 +11,8 @@ private const val TAG = "MonitorService"
  * Production uses [AndroidScreenOnController]; tests supply a fake.
  */
 internal interface ScreenOnController {
-    fun acquire()
+    /** Returns true only when the platform wake lock was actually acquired. */
+    fun acquire(): Boolean
     fun release()
 }
 
@@ -22,10 +23,11 @@ internal class AndroidScreenOnController(
 
     private var wakeLock: PowerManager.WakeLock? = null
 
-    override fun acquire() {
-        val manager = context?.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
-        synchronized(this) {
-            if (wakeLock != null) return@synchronized
+    override fun acquire(): Boolean {
+        val manager = context?.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            ?: return false
+        return synchronized(this) {
+            if (wakeLock != null) return@synchronized true
             val lock = manager.newWakeLock(
                 PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
                 TAG,
@@ -34,13 +36,15 @@ internal class AndroidScreenOnController(
             // owns the single held/not-held state and always releases on toggle-off, session stop,
             // service destruction or activity finish; the platform releases it on process death.
             lock.setReferenceCounted(false)
-            val acquired = runCatching { lock.acquire() }
-            if (acquired.isFailure) {
-                Log.w(TAG, "Could not keep the screen on", acquired.exceptionOrNull())
+            val result = runCatching { lock.acquire() }
+            if (result.isFailure) {
+                Log.w(TAG, "Could not keep the screen on", result.exceptionOrNull())
                 runCatching { lock.release() }
-                return@synchronized
+                false
+            } else {
+                wakeLock = lock
+                true
             }
-            wakeLock = lock
         }
     }
 
@@ -55,6 +59,23 @@ internal class AndroidScreenOnController(
 }
 
 /**
+ * Pure-JVM controller for the no-arg test seam: there is no PowerManager to touch, so it models
+ * a successful acquire/release and lets [MonitorService.screenOnHeld] be asserted without Android.
+ */
+private class JvmScreenOnController : ScreenOnController {
+    private var held = false
+
+    override fun acquire(): Boolean {
+        held = true
+        return true
+    }
+
+    override fun release() {
+        held = false
+    }
+}
+
+/**
  * Screen-on flag for an active monitoring session.
  *
  * The no-arg constructor is deliberately JVM-safe (no Android context is required), which
@@ -65,7 +86,7 @@ class MonitorService internal constructor(
     private val controller: ScreenOnController,
 ) {
 
-    constructor() : this(AndroidScreenOnController())
+    constructor() : this(JvmScreenOnController())
 
     constructor(context: Context) : this(AndroidScreenOnController(context.applicationContext))
 
@@ -84,8 +105,10 @@ class MonitorService internal constructor(
                 return
             }
             if (held) return
-            controller.acquire()
-            held = true
+            // A failed platform acquire must leave the flag false so a later toggle can retry.
+            held = runCatching { controller.acquire() }
+                .onFailure { Log.w(TAG, "Screen-on acquire failed", it) }
+                .getOrDefault(false)
         }
     }
 

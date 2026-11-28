@@ -56,14 +56,57 @@ class SessionWakeLockTest {
         assertFalse(service.screenOnHeld)
     }
 
-    private class FakeScreenOnController : ScreenOnController {
+    @Test
+    fun failed_acquire_does_not_mark_flag_held_and_can_be_retried() {
+        val controller = FakeScreenOnController(failAcquire = true)
+        val service = MonitorService(controller)
+
+        service.acquireScreenOn(true)
+
+        assertFalse(service.screenOnHeld)
+        assertEquals(1, controller.acquireCount)
+
+        service.acquireScreenOn(true)
+
+        assertTrue(service.screenOnHeld)
+        assertEquals(2, controller.acquireCount)
+    }
+
+    @Test
+    fun session_start_respects_the_screen_on_preference_until_it_is_reenabled() {
+        val controller = FakeScreenOnController()
+        val service = MonitorService(controller)
+        val preference = ScreenOnSessionController(service)
+
+        preference.onSessionStarted()
+        assertTrue(service.screenOnHeld)
+
+        preference.setEnabled(false)
+        assertFalse(service.screenOnHeld)
+        preference.onSessionStopped()
+        preference.onSessionStarted()
+        assertFalse(service.screenOnHeld)
+
+        preference.setEnabled(true)
+        assertTrue(service.screenOnHeld)
+        assertEquals(2, controller.acquireCount)
+    }
+
+    private class FakeScreenOnController(
+        private var failAcquire: Boolean = false,
+    ) : ScreenOnController {
         var acquireCount: Int = 0
             private set
         var releaseCount: Int = 0
             private set
 
-        override fun acquire() {
+        override fun acquire(): Boolean {
             acquireCount++
+            if (failAcquire) {
+                failAcquire = false
+                return false
+            }
+            return true
         }
 
         override fun release() {

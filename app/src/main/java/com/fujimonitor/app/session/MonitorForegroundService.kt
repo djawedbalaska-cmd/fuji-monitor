@@ -28,6 +28,13 @@ class MonitorForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            // Clear the notification first: on Android 14/15 removal deferred to onDestroy()
+            // can leave a stale ongoing notification behind after the service is gone.
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return START_NOT_STICKY
+        }
         startForeground(NOTIFICATION_ID, notification())
         return START_STICKY
     }
@@ -36,7 +43,6 @@ class MonitorForegroundService : Service() {
 
     override fun onDestroy() {
         monitorService.releaseScreenOn()
-        stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
     }
 
@@ -71,7 +77,8 @@ class MonitorForegroundService : Service() {
             .build()
     }
 
-    private companion object {
+    internal companion object {
+        const val ACTION_STOP = "com.fujimonitor.app.session.STOP_MONITORING"
         const val CHANNEL_ID = "monitoring_session"
         const val NOTIFICATION_ID = 1001
     }

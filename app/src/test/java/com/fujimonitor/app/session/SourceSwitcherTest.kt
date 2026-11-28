@@ -87,6 +87,19 @@ class SourceSwitcherTest {
     }
 
     @Test
+    fun close_cancels_deferred_disconnect_work() = runTest {
+        val switcher = SourceSwitcher(OverlayLayoutStore(), UnconfinedTestDispatcher(testScheduler))
+        val first = RecordingSource(SourceType.DEMO)
+
+        switcher.switch(first)
+        switcher.close()
+        switcher.switch(RecordingSource(SourceType.UVC))
+
+        assertEquals(0, first.disconnectCount)
+        assertEquals(SourceType.UVC, switcher.source.value.type)
+    }
+
+    @Test
     fun controls_available_flag_follows_the_active_source() = runTest {
         val switcher = SourceSwitcher(OverlayLayoutStore(), UnconfinedTestDispatcher(testScheduler))
 
