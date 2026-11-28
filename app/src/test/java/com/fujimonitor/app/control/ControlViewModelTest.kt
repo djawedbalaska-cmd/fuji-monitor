@@ -90,4 +90,82 @@ class ControlViewModelTest {
 
         assertEquals(PropertyValue("400", "400"), vm.uiState.value.values[CameraProperty.ISO])
     }
+
+    @Test fun rec_toggle_failure_keeps_previous_state() = runTest {
+        val delegate = DemoSource(25)
+        val source = object : CameraSource by delegate {
+            override suspend fun send(command: CameraCommand): Result<Unit> {
+                delegate.commands += command
+                return if (command == CameraCommand.RecordStop) {
+                    Result.failure(IllegalStateException("REC stop rejected"))
+                } else {
+                    Result.success(Unit)
+                }
+            }
+        }
+        val vm = ControlViewModel(source)
+
+        vm.onRecToggle()
+        assertTrue(vm.uiState.value.recActive)
+
+        vm.onRecToggle()
+        assertTrue(vm.uiState.value.recActive)
+        assertEquals(
+            listOf(CameraCommand.RecordStart, CameraCommand.RecordStop),
+            delegate.commands,
+        )
+    }
+
+    @Test fun failed_property_send_reverts_value_and_clears_pending() = runTest {
+        val delegate = DemoSource(25)
+        val rejected = CameraCommand.SetProperty(CameraProperty.ISO, PropertyValue("800", "800"))
+        val source = object : CameraSource by delegate {
+            override suspend fun send(command: CameraCommand): Result<Unit> =
+                if (command == rejected) {
+                    Result.failure(IllegalStateException("write rejected"))
+                } else {
+                    Result.success(Unit)
+                }
+        }
+        val vm = ControlViewModel(source)
+        vm.load()
+        val before = vm.uiState.value.values
+
+        vm.onValuePicked(CameraProperty.ISO, PropertyValue("800", "800"))
+
+        assertEquals(before, vm.uiState.value.values)
+        assertTrue(vm.pendingChanges.isEmpty())
+    }
+
+    @Test fun pick_before_load_is_queued_and_applied() = runTest {
+        val delegate = DemoSource(25)
+        // No property event on send: isolate the pre-load pick from event-driven refreshes.
+        val source = object : CameraSource by delegate {
+            override suspend fun send(command: CameraCommand): Result<Unit> {
+                delegate.commands += command
+                return Result.success(Unit)
+            }
+        }
+        val vm = ControlViewModel(source)
+        val picked = PropertyValue("800", "800")
+
+        vm.onValuePicked(CameraProperty.ISO, picked)
+        assertEquals(picked, vm.pendingChanges[CameraProperty.ISO]?.picked)
+
+        vm.load()
+        assertEquals(picked, vm.uiState.value.values[CameraProperty.ISO])
+        assertTrue(vm.pendingChanges.isEmpty())
+    }
+
+    @Test fun focus_magnifier_is_ignored_without_controls() = runTest {
+        val demo = DemoSource(25)
+        val source = object : CameraSource by demo {
+            override val capabilities = demo.capabilities.copy(controlsAvailable = false)
+        }
+        val vm = ControlViewModel(source)
+
+        vm.onFocusMagnifierToggle()
+
+        assertFalse(vm.uiState.value.focusMagnifier)
+    }
 }

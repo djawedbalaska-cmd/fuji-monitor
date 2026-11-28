@@ -6,12 +6,14 @@ import com.fujimonitor.core.CameraCommand
 import com.fujimonitor.core.CameraProperty
 import com.fujimonitor.core.CameraSource
 import com.fujimonitor.core.PropertyValue
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** Current camera settings and the toggle state of the control panel. */
 data class ControlUiState(
@@ -40,9 +42,10 @@ class ControlViewModel(private val source: CameraSource) : ViewModel() {
      * camera. A source may answer a SetProperty with a property event before the command
      * reaches the camera; without this, that stale reading would immediately undo the pick.
      */
-    private data class PendingChange(val previous: PropertyValue, val picked: PropertyValue)
+    internal data class PendingChange(val previous: PropertyValue?, val picked: PropertyValue)
 
-    private val pendingChanges = mutableMapOf<CameraProperty, PendingChange>()
+    /** Visible to unit tests so a failed send can be checked for leftover optimistic state. */
+    internal val pendingChanges: MutableMap<CameraProperty, PendingChange> = mutableMapOf()
 
     init {
         eventsJob = viewModelScope.launch {
@@ -52,16 +55,26 @@ class ControlViewModel(private val source: CameraSource) : ViewModel() {
 
     /** Reads every property the source reports; absent properties are not offered in the UI. */
     suspend fun load(): Result<Unit> = runCatching {
-        val properties = source.readProperties().toMap()
+        // A Wi-Fi read can touch the transport; keep it off Main even for event-driven refreshes.
+        val properties = withContext(Dispatchers.IO) { source.readProperties().toMap() }
         val resolved = synchronized(pendingChanges) {
             val values = properties.mapValues { (property, value) ->
                 val pending = pendingChanges[property]
-                if (pending != null && value == pending.previous) pending.picked else value
+                when {
+                    pending == null -> value
+                    pending.previous == null || value == pending.previous -> pending.picked
+                    else -> value
+                }
             }
-            // A reading that differs from the pre-pick value is the camera's answer (or an
-            // outside change); from now on the camera is authoritative for that property.
             pendingChanges.entries.removeAll { (property, pending) ->
-                properties[property] != pending.previous
+                if (pending.previous == null) {
+                    // A pick made before the first load has now been applied once; from here on
+                    // the camera's own reading is authoritative for that property.
+                    property in properties
+                } else {
+                    // A different reading is the camera's answer (or an outside change).
+                    properties[property] != pending.previous
+                }
             }
             values
         }
@@ -73,21 +86,28 @@ class ControlViewModel(private val source: CameraSource) : ViewModel() {
     fun onValuePicked(property: CameraProperty, value: PropertyValue) {
         if (!controlsAvailable) return
         val previous = _uiState.value.values[property]
+        // Queue even with no previous reading: load() may still be in flight or not started.
         synchronized(pendingChanges) {
-            if (previous != null && previous != value) {
-                pendingChanges[property] = PendingChange(previous, value)
-            }
+            pendingChanges[property] = PendingChange(previous, value)
         }
         viewModelScope.launch {
-            source.send(CameraCommand.SetProperty(property, value))
-            // Show the picked value immediately even when the source never echoes it back.
-            _uiState.update { state ->
-                if (property in state.available) {
-                    state.copy(values = state.values + (property to value))
-                } else {
-                    state
+            val result = source.send(CameraCommand.SetProperty(property, value))
+            if (result.isFailure) {
+                synchronized(pendingChanges) {
+                    if (pendingChanges[property]?.picked == value) pendingChanges.remove(property)
                 }
+                _uiState.update { state ->
+                    if (state.values[property] != value) return@update state
+                    if (previous == null) {
+                        state.copy(values = state.values - property)
+                    } else {
+                        state.copy(values = state.values + (property to previous))
+                    }
+                }
+                return@launch
             }
+            // Show the picked value immediately even when the source never echoes it back.
+            _uiState.update { state -> state.copy(values = state.values + (property to value)) }
         }
     }
 
@@ -96,13 +116,19 @@ class ControlViewModel(private val source: CameraSource) : ViewModel() {
     fun onRecToggle() {
         if (!controlsAvailable) return
         val active = !_uiState.value.recActive
-        _uiState.update { it.copy(recActive = active) }
-        send(if (active) CameraCommand.RecordStart else CameraCommand.RecordStop)
+        viewModelScope.launch {
+            val command = if (active) CameraCommand.RecordStart else CameraCommand.RecordStop
+            // Commit the toggle only after the camera accepts it; a rejection keeps the old state.
+            if (source.send(command).isSuccess) {
+                _uiState.update { it.copy(recActive = active) }
+            }
+        }
     }
 
     fun onFocusStep(steps: Int) = send(CameraCommand.FocusStep(steps))
 
     fun onFocusMagnifierToggle() {
+        if (!controlsAvailable) return
         _uiState.update { it.copy(focusMagnifier = !it.focusMagnifier) }
     }
 
