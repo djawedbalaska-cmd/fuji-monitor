@@ -5,6 +5,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.fujimonitor.core.CameraCommand
 import com.fujimonitor.core.CameraSource
+import com.fujimonitor.core.PreviewFrame
+import com.fujimonitor.core.QualityPreset
 import com.fujimonitor.imaging.lut.CubeLut
 import com.fujimonitor.imaging.lut.CubeLutParser
 import com.fujimonitor.imaging.pipeline.ProcessedFrame
@@ -15,12 +17,14 @@ import com.fujimonitor.imaging.scope.ParadeData
 import com.fujimonitor.imaging.scope.ScopeCalculator
 import com.fujimonitor.imaging.scope.WaveformData
 import com.fujimonitor.monitor.overlay.OverlayLayoutStore
+import com.fujimonitor.monitor.overlay.OverlayLimits
 import com.fujimonitor.monitor.overlay.ToolId
 import com.fujimonitor.monitor.overlay.ToolWindowState
 import com.fujimonitor.monitor.render.FrameGeometry
 import com.fujimonitor.monitor.render.Rect
 import com.fujimonitor.monitor.timecode.TimecodeState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -30,10 +34,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -46,6 +50,8 @@ data class MonitorUiState(
     val showZebra: Boolean,
     val showPeaking: Boolean,
     val showFalseColor: Boolean,
+    /** Selected decode/preview quality, applied through [CameraSource.setQuality]. */
+    val quality: QualityPreset = QualityPreset.HIGH,
     /** Normalised focus-check crop centre; moved by the magnifier, never by an AF tap. */
     val magnifierCrop: Offset = Offset.Zero,
 )
@@ -78,6 +84,7 @@ class MonitorViewModel(
     private data class Placement(val x: Float, val y: Float, val width: Float, val height: Float)
 
     private val fps = source.capabilities.fps.roundToInt().coerceAtLeast(1)
+    private val timecodeIntervalMs = (1_000L / fps).coerceAtLeast(1L)
     private val timecode = MutableStateFlow(TimecodeState(fps, 0L))
     private val settings = MutableStateFlow(DisplaySettings())
 
@@ -95,11 +102,23 @@ class MonitorViewModel(
     val uiState: StateFlow<MonitorUiState> = _uiState.asStateFlow()
 
     /**
+     * Decoded frames shared by the renderer, scopes and phone-side capture. One source
+     * collection serves all consumers, so preview recording never opens a second native reader.
+     */
+    val cleanFrames: SharedFlow<PreviewFrame> = source.frames
+        .flowOn(Dispatchers.IO)
+        .shareIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(SHARE_STOP_TIMEOUT_MS),
+            replay = 1,
+        )
+
+    /**
      * One processing pipeline for the whole screen. The upstream stays cold until a collector
      * subscribes and is kept alive for five seconds after the last collector leaves, so rotating
      * the screen or toggling a window never starts a second decode/process loop.
      */
-    val frames: SharedFlow<ProcessedFrame> = source.frames
+    val frames: SharedFlow<ProcessedFrame> = cleanFrames
         .map { frame ->
             val current = settings.value
             RenderPipeline.process(
@@ -112,7 +131,6 @@ class MonitorViewModel(
                 ),
             )
         }
-        .onEach { updateTimecode { state -> state.tick() } }
         .flowOn(Dispatchers.Default)
         .shareIn(viewModelScope, SharingStarted.WhileSubscribed(SHARE_STOP_TIMEOUT_MS), replay = 1)
 
@@ -152,6 +170,14 @@ class MonitorViewModel(
 
     init {
         _uiState.update { it.copy(frames = frames) }
+        // Free-running timecode: frame arrival must never double-tick it, and it keeps counting
+        // when the camera stops sending frames. Cancelled with viewModelScope on owner clear.
+        viewModelScope.launch {
+            while (isActive) {
+                delay(timecodeIntervalMs)
+                updateTimecode { it.tick() }
+            }
+        }
     }
 
     fun toggleTool(id: ToolId) {
@@ -175,21 +201,36 @@ class MonitorViewModel(
 
     fun resizeTool(id: ToolId, width: Float, height: Float) {
         updateWindow(id) {
-            it.copy(width = width.coerceIn(MIN_WIDTH, 1f), height = height.coerceIn(MIN_HEIGHT, 1f))
+            it.copy(
+                width = width.coerceIn(OverlayLimits.MIN_WIDTH, 1f),
+                height = height.coerceIn(OverlayLimits.MIN_HEIGHT, 1f),
+            )
         }
     }
 
     fun setToolOpacity(id: ToolId, opacity: Float) {
-        updateWindow(id) { it.copy(opacity = opacity.coerceIn(MIN_OPACITY, 1f)) }
+        updateWindow(id) { it.copy(opacity = opacity.coerceIn(OverlayLimits.MIN_OPACITY, 1f)) }
     }
 
     /** Maps a viewport tap through the displayed frame rect and sends an AF point command. */
     fun onTap(point: Offset, frameRect: Rect) {
         // Video-only transports have no camera command channel; never even attempt a send.
         if (!source.capabilities.controlsAvailable) return
+        // Letterbox bars are not part of the picture: tapping there must not move the AF point.
+        if (
+            point.x < frameRect.left || point.x > frameRect.right ||
+            point.y < frameRect.top || point.y > frameRect.bottom
+        ) {
+            return
+        }
         val normalized = FrameGeometry.mapPoint(point, frameRect)
         viewModelScope.launch {
-            source.send(CameraCommand.SetAFPoint(normalized.x, normalized.y))
+            source.send(
+                CameraCommand.SetAFPoint(
+                    normalized.x.coerceIn(0f, 1f),
+                    normalized.y.coerceIn(0f, 1f),
+                ),
+            )
         }
     }
 
@@ -205,6 +246,13 @@ class MonitorViewModel(
     fun tickTimecode() = updateTimecode { it.tick() }
 
     fun resetTimecode() = updateTimecode { it.reset() }
+
+    /** Applies a quality preset through the active source; failures leave the picker unchanged. */
+    suspend fun setQuality(preset: QualityPreset) {
+        if (source.setQuality(preset).isSuccess) {
+            _uiState.update { it.copy(quality = preset) }
+        }
+    }
 
     /** Parses `.cube` text; an invalid file leaves the active LUT unchanged. */
     fun loadLut(text: String) {
@@ -270,8 +318,5 @@ class MonitorViewModel(
 
     private companion object {
         const val SHARE_STOP_TIMEOUT_MS = 5_000L
-        const val MIN_WIDTH = 0.08f
-        const val MIN_HEIGHT = 0.06f
-        const val MIN_OPACITY = 0.2f
     }
 }

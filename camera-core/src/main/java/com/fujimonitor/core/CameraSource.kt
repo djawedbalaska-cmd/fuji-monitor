@@ -24,6 +24,12 @@ interface CameraSource {
     suspend fun setQuality(preset: QualityPreset): Result<Unit>
     suspend fun send(command: CameraCommand): Result<Unit>
 
+    /**
+     * Whether this source can map [command] to a verified camera operation. Video-only sources
+     * refuse everything; Wi-Fi refuses commands with no pinned model-specific opcode.
+     */
+    fun supports(command: CameraCommand): Boolean = capabilities.controlsAvailable
+
     /** Current value of every property the source reports. */
     suspend fun readProperties(): Map<CameraProperty, PropertyValue>
 }

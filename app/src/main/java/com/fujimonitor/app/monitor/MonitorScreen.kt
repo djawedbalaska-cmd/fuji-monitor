@@ -16,10 +16,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -41,7 +44,10 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import com.fujimonitor.app.session.CaptureUiState
+import com.fujimonitor.app.session.PreviewCaptureActions
 import com.fujimonitor.core.PreviewFrame
+import com.fujimonitor.core.QualityPreset
 import com.fujimonitor.core.Size
 import com.fujimonitor.imaging.pipeline.ProcessedFrame
 import com.fujimonitor.imaging.scope.HistogramData
@@ -55,6 +61,7 @@ import com.fujimonitor.monitor.overlay.ToolWindow
 import com.fujimonitor.monitor.render.FrameGeometry
 import com.fujimonitor.monitor.render.MonitorSurface
 import com.fujimonitor.monitor.render.Rect
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -70,10 +77,13 @@ fun MonitorScreen(
     modifier: Modifier = Modifier,
     /** Optional session controls (connection state, reconnect, other session actions). */
     trailingControls: (@Composable () -> Unit)? = null,
+    /** Phone-side capture actions; a no-op default keeps previews and tests camera-free. */
+    capture: PreviewCaptureActions = PreviewCaptureActions.NoOp,
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val processed by viewModel.frames.collectAsState(initial = null as ProcessedFrame?)
     val scopes by viewModel.scopes.collectAsState()
+    val captureState by capture.state.collectAsState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var viewport by remember { mutableStateOf(Size(1, 1)) }
@@ -105,8 +115,20 @@ fun MonitorScreen(
         Column(modifier = modifier.fillMaxSize().background(Color.Black)) {
             MonitorToolBar(
                 state = uiState,
+                quality = uiState.quality,
+                onQualityPicked = { preset ->
+                    scope.launch { viewModel.setQuality(preset) }
+                },
                 onPickLut = { lutLauncher.launch("*/*") },
                 onToggleTool = { viewModel.toggleTool(it) },
+                onResetTimecode = viewModel::resetTimecode,
+                capture = MonitorCaptureControls(
+                    state = captureState,
+                    onToggleRecording = { capture.toggleRecording(viewModel.cleanFrames) },
+                    onGrabStill = {
+                        scope.launch { capture.grabStill(processed?.scopeSource) }
+                    },
+                ),
                 trailingControls = trailingControls,
             )
 
@@ -158,13 +180,25 @@ fun MonitorScreen(
     }
 }
 
+/** Toolbar callbacks for phone-side capture, kept separate from camera REC. */
+internal data class MonitorCaptureControls(
+    val state: CaptureUiState,
+    val onToggleRecording: () -> Unit,
+    val onGrabStill: () -> Unit,
+)
+
 @Composable
-private fun MonitorToolBar(
+internal fun MonitorToolBar(
     state: MonitorUiState,
+    quality: QualityPreset,
+    onQualityPicked: (QualityPreset) -> Unit,
     onPickLut: () -> Unit,
     onToggleTool: (ToolId) -> Unit,
+    onResetTimecode: () -> Unit,
+    capture: MonitorCaptureControls? = null,
     trailingControls: (@Composable () -> Unit)? = null,
 ) {
+    var qualityExpanded by remember { mutableStateOf(false) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -173,6 +207,37 @@ private fun MonitorToolBar(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Button(onClick = onPickLut) { Text(text = "Load .cube") }
+        Box {
+            Button(onClick = { qualityExpanded = true }) {
+                Text(text = "Quality: ${quality.label()}")
+            }
+            DropdownMenu(
+                expanded = qualityExpanded,
+                onDismissRequest = { qualityExpanded = false },
+            ) {
+                QualityPreset.entries.forEach { preset ->
+                    DropdownMenuItem(
+                        text = { Text(text = preset.label()) },
+                        onClick = {
+                            qualityExpanded = false
+                            onQualityPicked(preset)
+                        },
+                    )
+                }
+            }
+        }
+        Button(onClick = onResetTimecode) { Text(text = "Reset TC") }
+        if (capture != null) {
+            Button(onClick = capture.onToggleRecording) {
+                Text(text = if (capture.state.recording) "Stop preview" else "Rec preview")
+            }
+            Button(onClick = capture.onGrabStill) { Text(text = "Grab still") }
+            capture.state.error?.let { message ->
+                Text(text = message, color = Color(0xFFFF8A80), style = MaterialTheme.typography.labelSmall)
+            } ?: capture.state.status?.let { message ->
+                Text(text = message, color = Color(0xFFB0BEC5), style = MaterialTheme.typography.labelSmall)
+            }
+        }
         Row(
             modifier = Modifier
                 .weight(1f)
@@ -202,6 +267,12 @@ private fun MonitorToolBar(
             Row(verticalAlignment = Alignment.CenterVertically) { trailingControls() }
         }
     }
+}
+
+private fun QualityPreset.label(): String = when (this) {
+    QualityPreset.LOW -> "Low"
+    QualityPreset.MEDIUM -> "Medium"
+    QualityPreset.HIGH -> "High"
 }
 
 @Composable
@@ -338,7 +409,10 @@ private fun FocusCheck(
     viewModel: MonitorViewModel,
 ) {
     val currentCrop by rememberUpdatedState(crop)
-    val image = remember(frame?.scopeSource, crop) { magnifiedCrop(frame?.scopeSource, crop) }
+    var image by remember { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(frame?.scopeSource, crop) {
+        image = magnifiedCropAsync(frame?.scopeSource, crop)
+    }
     var windowWidth by remember { mutableIntStateOf(1) }
     var windowHeight by remember { mutableIntStateOf(1) }
 
@@ -360,15 +434,29 @@ private fun FocusCheck(
                 }
             },
     ) {
-        if (image != null) {
+        image?.let { bitmap ->
             Canvas(Modifier.fillMaxSize()) {
                 drawImage(
-                    image = image,
+                    image = bitmap,
                     dstSize = IntSize(size.width.toInt().coerceAtLeast(1), size.height.toInt().coerceAtLeast(1)),
                 )
             }
         }
     }
+}
+
+/**
+ * Copies the magnifier pixels off Main. The pixel loop and `Bitmap` allocation can be costly on
+ * a 4K preview, so composition only consumes the resulting [ImageBitmap].
+ */
+internal suspend fun magnifiedCropAsync(
+    frame: PreviewFrame?,
+    crop: Offset,
+    dispatcher: CoroutineDispatcher = Dispatchers.Default,
+): ImageBitmap? = if (frame == null) {
+    null
+} else {
+    withContext(dispatcher) { magnifiedCrop(frame, crop) }
 }
 
 private fun magnifiedCrop(frame: PreviewFrame?, crop: Offset): ImageBitmap? {

@@ -64,12 +64,24 @@ fun ControlPanel(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Button(onClick = { viewModel.onFocusStep(-1) }) { Text("Focus -") }
-            Button(onClick = { viewModel.onFocusStep(1) }) { Text("Focus +") }
+            Button(
+                onClick = { viewModel.onFocusStep(-1) },
+                enabled = state.focusStepAvailable,
+            ) { Text("Focus -") }
+            Button(
+                onClick = { viewModel.onFocusStep(1) },
+                enabled = state.focusStepAvailable,
+            ) { Text("Focus +") }
             FilterChip(
                 selected = state.focusMagnifier,
                 onClick = viewModel::onFocusMagnifierToggle,
                 label = { Text("Focus magnifier") },
+            )
+        }
+        if (!state.focusStepAvailable) {
+            Text(
+                text = "Focus stepping unavailable: no verified X‑T30 II opcode (hardware validation pending)",
+                style = MaterialTheme.typography.labelSmall,
             )
         }
     }

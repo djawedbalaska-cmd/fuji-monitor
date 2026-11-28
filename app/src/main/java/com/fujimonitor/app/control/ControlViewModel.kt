@@ -21,6 +21,8 @@ data class ControlUiState(
     val available: Set<CameraProperty>,
     val recActive: Boolean,
     val focusMagnifier: Boolean,
+    /** False when the source has no verified opcode for manual-focus stepping. */
+    val focusStepAvailable: Boolean = false,
 )
 
 /**
@@ -29,11 +31,16 @@ data class ControlUiState(
  */
 class ControlViewModel(private val source: CameraSource) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(ControlUiState(emptyMap(), emptySet(), false, false))
-    val uiState: StateFlow<ControlUiState> = _uiState.asStateFlow()
-
     /** Video-only sources have no control channel, so the whole panel must be hidden. */
     val controlsAvailable: Boolean = source.capabilities.controlsAvailable
+
+    private val focusStepAvailable =
+        controlsAvailable && source.supports(CameraCommand.FocusStep(0))
+
+    private val _uiState = MutableStateFlow(
+        ControlUiState(emptyMap(), emptySet(), false, false, focusStepAvailable),
+    )
+    val uiState: StateFlow<ControlUiState> = _uiState.asStateFlow()
 
     private var eventsJob: Job? = null
 
@@ -125,7 +132,14 @@ class ControlViewModel(private val source: CameraSource) : ViewModel() {
         }
     }
 
-    fun onFocusStep(steps: Int) = send(CameraCommand.FocusStep(steps))
+    /**
+     * Manual-focus stepping is only sent when the source has a verified opcode. Otherwise the
+     * control is disabled in the panel and this guard prevents an invented wire command.
+     */
+    fun onFocusStep(steps: Int) {
+        if (!focusStepAvailable) return
+        send(CameraCommand.FocusStep(steps))
+    }
 
     fun onFocusMagnifierToggle() {
         if (!controlsAvailable) return

@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import com.fujimonitor.app.MainActivity
@@ -24,7 +25,7 @@ class MonitorForegroundService : Service() {
         monitorService = (application as? MonitorApp)?.monitorService
             ?: MonitorService(applicationContext)
         createChannel()
-        startForeground(NOTIFICATION_ID, notification())
+        startAsForeground()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -35,7 +36,7 @@ class MonitorForegroundService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        startForeground(NOTIFICATION_ID, notification())
+        startAsForeground()
         return START_STICKY
     }
 
@@ -77,9 +78,30 @@ class MonitorForegroundService : Service() {
             .build()
     }
 
+    /** Android 14+ requires the type declared in the manifest at runtime as well. */
+    private fun startAsForeground() {
+        val notification = notification()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                foregroundServiceType(Build.VERSION.SDK_INT),
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            startForeground(NOTIFICATION_ID, notification)
+        }
+    }
+
     internal companion object {
         const val ACTION_STOP = "com.fujimonitor.app.session.STOP_MONITORING"
         const val CHANNEL_ID = "monitoring_session"
         const val NOTIFICATION_ID = 1001
+
+        fun foregroundServiceType(sdk: Int): Int = if (sdk >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        } else {
+            0
+        }
     }
 }

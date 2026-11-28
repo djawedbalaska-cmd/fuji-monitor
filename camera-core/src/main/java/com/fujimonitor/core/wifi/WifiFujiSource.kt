@@ -105,6 +105,10 @@ class WifiFujiSource(
         return opened.fold(
             onSuccess = { newHandle ->
                 handle = newHandle
+                // The first native event poll carries the camera's current property values.
+                // Consume it here so pickers are populated immediately after connect instead of
+                // waiting for a spontaneous change on the camera.
+                withContext(Dispatchers.IO) { seedProperties(newHandle) }
                 _connectionState.value = ConnectionState.Connected
                 startEventPolling()
                 Result.success(Unit)
@@ -135,6 +139,11 @@ class WifiFujiSource(
         return Result.success(Unit)
     }
 
+    override fun supports(command: CameraCommand): Boolean = when (command) {
+        is CameraCommand.FocusStep -> XT30IIManifest.MF_STEP_OPCODE != null
+        else -> super.supports(command)
+    }
+
     override suspend fun send(command: CameraCommand): Result<Unit> = withContext(Dispatchers.IO) {
         // Callers run on Main (viewModelScope); re-read the volatile handle on the IO worker.
         val activeHandle = handle
@@ -163,15 +172,31 @@ class WifiFujiSource(
                 opcodeForProperty to ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(raw).array()
             }
             is CameraCommand.FocusStep -> {
-                // No pinned libfuji opcode is documented for focus stepping.
-                Log.w(TAG, "FocusStep is not supported by the pinned libfuji API")
-                return@withContext Result.failure(UnsupportedOperationException("FocusStep is unsupported over Wi-Fi"))
+                // Wire the command only when a model-specific opcode has been pinned and verified.
+                val opcode = XT30IIManifest.MF_STEP_OPCODE
+                    ?: return@withContext Result.failure(
+                        UnsupportedOperationException(
+                            "MF stepping unavailable over Wi-Fi: no verified X-T30 II opcode",
+                        ),
+                    )
+                opcode to ByteBuffer.allocate(4)
+                    .order(ByteOrder.LITTLE_ENDIAN)
+                    .putInt(command.steps)
+                    .array()
             }
         }
         native.sendCommand(activeHandle, opcode, payload)
     }
 
     override suspend fun readProperties(): Map<CameraProperty, PropertyValue> = properties.toMap()
+
+    /** Consumes one property snapshot from the existing native event/property read path. */
+    private fun seedProperties(activeHandle: Long) {
+        val json = runCatching { native.readEvent(activeHandle) }.getOrNull()
+        if (json.isNullOrBlank()) return
+        runCatching { publishEvent(json) }
+            .onFailure { Log.w(TAG, "Malformed camera property snapshot", it) }
+    }
 
     private fun startEventPolling() {
         eventJob?.cancel()

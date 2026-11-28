@@ -3,12 +3,15 @@ package com.fujimonitor.core.wifi
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import com.fujimonitor.core.CameraCommand
+import com.fujimonitor.core.CameraProperty
 import com.fujimonitor.core.ConnectionState
 import com.fujimonitor.core.QualityPreset
 import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -84,6 +87,34 @@ class WifiFujiSourceTest {
         assertTrue("Expected width < 1280, got ${frame.size.width}", frame.size.width < 1280)
         assertTrue("Expected height < 720, got ${frame.size.height}", frame.size.height < 720)
     }
+
+    @Test
+    fun connect_seeds_properties_from_first_event_poll() = runTest {
+        val fake = FakeFujiNative(eventJson = """{"ISO":"320","APERTURE":"F4"}""")
+        val source = WifiFujiSource(fake, FakeConnector("FUJIFILM-XT30II", true))
+
+        assertTrue(source.connect().isSuccess)
+
+        assertEquals("320", source.readProperties()[CameraProperty.ISO]?.raw)
+        assertEquals("F4", source.readProperties()[CameraProperty.APERTURE]?.raw)
+    }
+
+    @Test
+    fun focus_step_is_rejected_without_a_pinned_opcode() = runTest {
+        val fake = FakeFujiNative()
+        val source = WifiFujiSource(fake, FakeConnector("FUJIFILM-XT30II", true))
+        source.connect()
+
+        assertNull("No MF-step opcode may be invented", XT30IIManifest.MF_STEP_OPCODE)
+        assertFalse(source.supports(CameraCommand.FocusStep(1)))
+        val result = source.send(CameraCommand.FocusStep(1))
+        assertTrue(result.isFailure)
+        assertTrue(
+            "Expected an explicit unsupported message, got ${result.exceptionOrNull()?.message}",
+            result.exceptionOrNull()?.message?.contains("no verified X-T30 II opcode") == true,
+        )
+        assertEquals(0, fake.commandCalls)
+    }
 }
 
 private class FakeConnector(
@@ -97,6 +128,7 @@ private class FakeConnector(
 private class FakeFujiNative(
     private val openResult: Result<Long> = Result.success(1L),
     private val jpeg: ByteArray = sampleJpeg(),
+    private val eventJson: String? = null,
 ) : FujiNative {
     var openCalls: Int = 0
         private set
@@ -111,7 +143,7 @@ private class FakeFujiNative(
     }
 
     override fun readFrame(handle: Long): ByteArray? = jpeg
-    override fun readEvent(handle: Long): String? = null
+    override fun readEvent(handle: Long): String? = eventJson
     override fun sendCommand(handle: Long, opcode: Int, payload: ByteArray): Result<Unit> {
         commandCalls++
         commandThread = Thread.currentThread().name

@@ -9,6 +9,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
@@ -43,12 +44,19 @@ class RecordingController(
         }
     }
 
-    fun onPreviewRecordToggle(active: Boolean, frames: Flow<PreviewFrame>, output: File) {
-        if (active) {
-            recorder.start(frames, output)
-        } else {
-            recorder.stop()
-        }
+    /**
+     * Starts or stops phone-side preview recording. The returned collection job lets the UI
+     * surface a late encoder failure; stopping returns null. No camera command is ever sent.
+     */
+    fun onPreviewRecordToggle(
+        active: Boolean,
+        frames: Flow<PreviewFrame>,
+        output: File,
+    ): Job? = if (active) {
+        recorder.start(frames, output)
+    } else {
+        recorder.stop()
+        null
     }
 
     /**

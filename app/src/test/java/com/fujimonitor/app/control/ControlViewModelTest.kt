@@ -4,6 +4,7 @@ import com.fujimonitor.core.CameraCommand
 import com.fujimonitor.core.CameraProperty
 import com.fujimonitor.core.CameraSource
 import com.fujimonitor.core.PropertyValue
+import com.fujimonitor.core.SourceType
 import com.fujimonitor.core.demo.DemoSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -167,5 +168,25 @@ class ControlViewModelTest {
         vm.onFocusMagnifierToggle()
 
         assertFalse(vm.uiState.value.focusMagnifier)
+    }
+
+    @Test fun focus_step_is_disabled_when_source_cannot_map_it() = runTest {
+        val demo = DemoSource(25)
+        val wifiLike = object : CameraSource by demo {
+            override val type: SourceType = SourceType.WIFI
+            override fun supports(command: CameraCommand): Boolean = false
+        }
+        val vm = ControlViewModel(wifiLike)
+
+        assertFalse(vm.uiState.value.focusStepAvailable)
+        vm.onFocusStep(1)
+
+        assertTrue(demo.commands.isEmpty())
+    }
+
+    @Test fun focus_step_is_available_with_demo_source() = runTest {
+        val vm = ControlViewModel(DemoSource(25))
+
+        assertTrue(vm.uiState.value.focusStepAvailable)
     }
 }

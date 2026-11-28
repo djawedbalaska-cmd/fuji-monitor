@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -101,6 +102,18 @@ class RecordingControllerTest {
             assertTrue(source.commands.isEmpty())
             assertFalse(recorder.isRecording)
             assertEquals(1, encoder.stopCount)
+        } finally {
+            controller.dispose()
+        }
+    }
+
+    @Test
+    fun preview_toggle_returns_collection_job_for_status_reporting() = runTest {
+        val controller = RecordingController(DemoSource(25), PreviewRecorder(FakeEncoder()))
+        try {
+            val job = controller.onPreviewRecordToggle(true, flowOf(frame()), File("phone.mp4"))
+
+            assertNotNull(job)
         } finally {
             controller.dispose()
         }

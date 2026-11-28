@@ -31,6 +31,7 @@ class GlFrameRenderer : GLSurfaceView.Renderer, FrameRenderer {
     @Volatile
     private var displayedRect: Rect = Rect(0f, 0f, 0f, 0f)
 
+    @Volatile
     private var surface: GLSurfaceView? = null
     private var program = 0
     private var texture = 0

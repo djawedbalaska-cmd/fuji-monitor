@@ -76,7 +76,7 @@ fun ToolWindow(
             modifier = Modifier
                 .offset { IntOffset(xPx, yPx) }
                 .size(widthDp, heightDp)
-                .graphicsLayer(alpha = state.opacity.coerceIn(MIN_OPACITY, 1f))
+                .graphicsLayer(alpha = state.opacity.coerceIn(OverlayLimits.MIN_OPACITY, 1f))
                 .clip(shape)
                 .background(Color(0xE6202429))
                 .border(1.dp, Color(0x80FFFFFF), shape),
@@ -127,9 +127,9 @@ fun ToolWindow(
                         style = MaterialTheme.typography.labelSmall,
                     )
                     Slider(
-                        value = state.opacity.coerceIn(MIN_OPACITY, 1f),
+                        value = state.opacity.coerceIn(OverlayLimits.MIN_OPACITY, 1f),
                         onValueChange = { changeOpacity(it) },
-                        valueRange = MIN_OPACITY..1f,
+                        valueRange = OverlayLimits.MIN_OPACITY..1f,
                         modifier = Modifier
                             .weight(1f)
                             .height(OPACITY_HEIGHT),
@@ -153,8 +153,10 @@ fun ToolWindow(
                     .pointerInput(parentWidth, parentHeight) {
                         detectDragGestures { _, amount ->
                             resize(
-                                (current.width + amount.x / parentWidth).coerceIn(0.08f, 1f),
-                                (current.height + amount.y / parentHeight).coerceIn(0.06f, 1f),
+                                (current.width + amount.x / parentWidth)
+                                    .coerceIn(OverlayLimits.MIN_WIDTH, 1f),
+                                (current.height + amount.y / parentHeight)
+                                    .coerceIn(OverlayLimits.MIN_HEIGHT, 1f),
                             )
                         }
                     },
@@ -163,7 +165,6 @@ fun ToolWindow(
     }
 }
 
-private const val MIN_OPACITY = 0.2f
 private val TITLE_HEIGHT = 26.dp
 private val OPACITY_HEIGHT = 24.dp
 private val GRIP_SIZE = 16.dp

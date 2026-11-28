@@ -37,6 +37,13 @@ object XT30IIManifest {
     const val FOCUS_POINT_PROPERTY: Int = 0xD347 // PTP_DPC_FUJI_FocusPoint
     const val QUALITY_PROPERTY: Int = 0xD018 // PTP_DPC_FUJI_Quality
 
+    /**
+     * No MF stepping opcode is defined in the pinned libfuji/libpict headers, and none has been
+     * captured from the X-T30 II. It stays null rather than guessing a wire code; the UI disables
+     * MF stepping while this is unverified.
+     */
+    val MF_STEP_OPCODE: Int? = null
+
     private val propertyCodes: Map<CameraProperty, Int> = mapOf(
         CameraProperty.APERTURE to APERTURE_PROPERTY,
         CameraProperty.SHUTTER to SHUTTER_PROPERTY,
