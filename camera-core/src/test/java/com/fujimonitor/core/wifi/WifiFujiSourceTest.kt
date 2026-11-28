@@ -2,7 +2,9 @@ package com.fujimonitor.core.wifi
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import com.fujimonitor.core.CameraCommand
 import com.fujimonitor.core.ConnectionState
+import com.fujimonitor.core.QualityPreset
 import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
@@ -43,6 +45,45 @@ class WifiFujiSourceTest {
         assertTrue(source.connect().isFailure)
         assertEquals(0, fake.openCalls)
     }
+
+    @Test
+    fun send_dispatches_on_io_worker() = runTest {
+        val fake = FakeFujiNative()
+        val source = WifiFujiSource(fake, FakeConnector("FUJIFILM-XT30II", true))
+        source.connect()
+        assertTrue(source.send(CameraCommand.Shutter).isSuccess)
+        val commandThread = fake.commandThread
+        assertTrue("sendCommand ran on $commandThread, expected an IO worker",
+            commandThread?.contains("DefaultDispatcher-worker") == true)
+        assertTrue("sendCommand must not run on the caller thread",
+            commandThread != Thread.currentThread().name)
+    }
+
+    @Test
+    fun sample_size_mapping() {
+        assertEquals(4, WifiFujiSource.sampleSizeFor(QualityPreset.LOW))
+        assertEquals(2, WifiFujiSource.sampleSizeFor(QualityPreset.MEDIUM))
+        assertEquals(1, WifiFujiSource.sampleSizeFor(QualityPreset.HIGH))
+    }
+
+    @Test
+    fun set_quality_low_is_local_only() = runTest {
+        val fake = FakeFujiNative()
+        val source = WifiFujiSource(fake, FakeConnector("FUJIFILM-XT30II", true))
+        source.connect()
+        assertTrue(source.setQuality(QualityPreset.LOW).isSuccess)
+        assertEquals(0, fake.commandCalls)
+    }
+
+    @Test
+    fun low_quality_caps_decoded_frame_size() = runTest {
+        val source = WifiFujiSource(FakeFujiNative(), FakeConnector("FUJIFILM-XT30II", true))
+        source.connect()
+        assertTrue(source.setQuality(QualityPreset.LOW).isSuccess)
+        val frame = source.frames.first()
+        assertTrue("Expected width < 1280, got ${frame.size.width}", frame.size.width < 1280)
+        assertTrue("Expected height < 720, got ${frame.size.height}", frame.size.height < 720)
+    }
 }
 
 private class FakeConnector(
@@ -59,6 +100,10 @@ private class FakeFujiNative(
 ) : FujiNative {
     var openCalls: Int = 0
         private set
+    var commandCalls: Int = 0
+        private set
+    var commandThread: String? = null
+        private set
 
     override fun open(host: String, controlPort: Int, eventPort: Int, streamPort: Int): Long {
         openCalls++
@@ -67,7 +112,11 @@ private class FakeFujiNative(
 
     override fun readFrame(handle: Long): ByteArray? = jpeg
     override fun readEvent(handle: Long): String? = null
-    override fun sendCommand(handle: Long, opcode: Int, payload: ByteArray): Result<Unit> = Result.success(Unit)
+    override fun sendCommand(handle: Long, opcode: Int, payload: ByteArray): Result<Unit> {
+        commandCalls++
+        commandThread = Thread.currentThread().name
+        return Result.success(Unit)
+    }
     override fun close(handle: Long) = Unit
 }
 

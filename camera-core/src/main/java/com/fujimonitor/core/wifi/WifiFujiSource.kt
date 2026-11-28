@@ -62,6 +62,9 @@ class WifiFujiSource(
     private var handle: Long = 0L
     private var eventJob: Job? = null
 
+    @Volatile
+    private var qualityPreset: QualityPreset = QualityPreset.HIGH
+
     override val frames: Flow<PreviewFrame> = flow {
         while (handle != 0L && currentCoroutineContext().isActive) {
             val activeHandle = handle
@@ -126,14 +129,18 @@ class WifiFujiSource(
     }
 
     override suspend fun setQuality(preset: QualityPreset): Result<Unit> {
-        // The quality wire values are model-specific and absent from the pinned headers.
-        Log.w(TAG, "Quality $preset is not writable through the pinned libfuji API")
-        return Result.failure(UnsupportedOperationException("Quality is read-only over Wi-Fi"))
+        qualityPreset = preset
+        // X-T30 II wire values are not pinned, so quality is a local decode/scope cap only.
+        Log.i(TAG, "Quality $preset applied locally (no camera property write)")
+        return Result.success(Unit)
     }
 
-    override suspend fun send(command: CameraCommand): Result<Unit> {
+    override suspend fun send(command: CameraCommand): Result<Unit> = withContext(Dispatchers.IO) {
+        // Callers run on Main (viewModelScope); re-read the volatile handle on the IO worker.
         val activeHandle = handle
-        if (activeHandle == 0L) return Result.failure(IllegalStateException("Camera is not connected"))
+        if (activeHandle == 0L) {
+            return@withContext Result.failure(IllegalStateException("Camera is not connected"))
+        }
 
         val (opcode, payload) = when (command) {
             CameraCommand.Shutter -> XT30IIManifest.SHUTTER_OPCODE to ByteArray(0)
@@ -149,19 +156,19 @@ class WifiFujiSource(
                 val opcodeForProperty = XT30IIManifest.propertyOpcode(command.property)
                 if (opcodeForProperty == null) {
                     XT30IIManifest.unsupportedProperty(command.property)
-                    return Result.failure(IllegalArgumentException("Unsupported property ${command.property}"))
+                    return@withContext Result.failure(IllegalArgumentException("Unsupported property ${command.property}"))
                 }
                 val raw = parseRawValue(command.value.raw)
-                    ?: return Result.failure(IllegalArgumentException("Non-numeric value ${command.value.raw}"))
+                    ?: return@withContext Result.failure(IllegalArgumentException("Non-numeric value ${command.value.raw}"))
                 opcodeForProperty to ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(raw).array()
             }
             is CameraCommand.FocusStep -> {
                 // No pinned libfuji opcode is documented for focus stepping.
                 Log.w(TAG, "FocusStep is not supported by the pinned libfuji API")
-                return Result.failure(UnsupportedOperationException("FocusStep is unsupported over Wi-Fi"))
+                return@withContext Result.failure(UnsupportedOperationException("FocusStep is unsupported over Wi-Fi"))
             }
         }
-        return native.sendCommand(activeHandle, opcode, payload)
+        native.sendCommand(activeHandle, opcode, payload)
     }
 
     override suspend fun readProperties(): Map<CameraProperty, PropertyValue> = properties.toMap()
@@ -200,6 +207,7 @@ class WifiFujiSource(
     private fun decodeJpeg(jpeg: ByteArray): PreviewFrame? {
         val options = android.graphics.BitmapFactory.Options().apply {
             inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888
+            inSampleSize = sampleSizeFor(qualityPreset)
         }
         val bitmap = android.graphics.BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, options) ?: return null
         return try {
@@ -225,7 +233,13 @@ class WifiFujiSource(
         if (raw.startsWith("0x", ignoreCase = true)) raw.substring(2).toInt(16) else raw.toInt()
     }.getOrNull()
 
-    private companion object {
+    companion object {
+        internal fun sampleSizeFor(preset: QualityPreset): Int = when (preset) {
+            QualityPreset.LOW -> 4
+            QualityPreset.MEDIUM -> 2
+            QualityPreset.HIGH -> 1
+        }
+
         const val TAG = "WifiFujiSource"
         const val FRAME_POLL_INTERVAL_MS = 40L
         const val EVENT_POLL_INTERVAL_MS = 200L
