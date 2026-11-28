@@ -1,6 +1,7 @@
 package com.fujimonitor.app.monitor
 
 import androidx.compose.ui.geometry.Offset
+import androidx.lifecycle.viewModelScope
 import com.fujimonitor.core.CameraCommand
 import com.fujimonitor.core.demo.DemoSource
 import com.fujimonitor.monitor.overlay.InMemoryOverlayLayoutDelegate
@@ -9,13 +10,19 @@ import com.fujimonitor.monitor.overlay.ToolId
 import com.fujimonitor.monitor.render.Rect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -60,5 +67,35 @@ class MonitorViewModelTest {
         val before = source.commands.size
         vm.moveMagnifierCrop(Offset(0.2f, 0.3f))
         assertEquals(before, source.commands.size)
+    }
+
+    @Test
+    fun scopes_are_computed_only_for_visible_scope_tools() {
+        val vm = MonitorViewModel(DemoSource(25), OverlayLayoutStore())
+        try {
+            // No subscriber yet: stateIn's initial snapshot has no computed scopes.
+            assertEquals(ScopeSnapshot(null, null, null), vm.scopes.value)
+
+            vm.toggleTool(ToolId.WAVEFORM)
+            val waveformOnly = runBlocking {
+                withTimeout(2_000L) { vm.scopes.first { it.waveform != null } }
+            }
+            assertNotNull(waveformOnly.waveform)
+            assertNull(waveformOnly.histogram)
+            assertNull(waveformOnly.parade)
+
+            vm.toggleTool(ToolId.HISTOGRAM)
+            val waveformAndHistogram = runBlocking {
+                withTimeout(2_000L) {
+                    vm.scopes.first { it.waveform != null && it.histogram != null }
+                }
+            }
+            assertNotNull(waveformAndHistogram.waveform)
+            assertNotNull(waveformAndHistogram.histogram)
+            assertNull(waveformAndHistogram.parade)
+        } finally {
+            // Stop DemoSource's frame loop before resetMain() in tearDown().
+            vm.viewModelScope.cancel()
+        }
     }
 }

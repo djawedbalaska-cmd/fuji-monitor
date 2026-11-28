@@ -10,6 +10,10 @@ import com.fujimonitor.imaging.lut.CubeLutParser
 import com.fujimonitor.imaging.pipeline.ProcessedFrame
 import com.fujimonitor.imaging.pipeline.RenderOptions
 import com.fujimonitor.imaging.pipeline.RenderPipeline
+import com.fujimonitor.imaging.scope.HistogramData
+import com.fujimonitor.imaging.scope.ParadeData
+import com.fujimonitor.imaging.scope.ScopeCalculator
+import com.fujimonitor.imaging.scope.WaveformData
 import com.fujimonitor.monitor.overlay.OverlayLayoutStore
 import com.fujimonitor.monitor.overlay.ToolId
 import com.fujimonitor.monitor.overlay.ToolWindowState
@@ -28,6 +32,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.shareIn
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -43,6 +48,13 @@ data class MonitorUiState(
     val showFalseColor: Boolean,
     /** Normalised focus-check crop centre; moved by the magnifier, never by an AF tap. */
     val magnifierCrop: Offset = Offset.Zero,
+)
+
+/** Scope values for one processed frame; a field is null unless its window is visible. */
+data class ScopeSnapshot(
+    val waveform: WaveformData? = null,
+    val histogram: HistogramData? = null,
+    val parade: ParadeData? = null,
 )
 
 /**
@@ -103,6 +115,40 @@ class MonitorViewModel(
         .onEach { updateTimecode { state -> state.tick() } }
         .flowOn(Dispatchers.Default)
         .shareIn(viewModelScope, SharingStarted.WhileSubscribed(SHARE_STOP_TIMEOUT_MS), replay = 1)
+
+    /**
+     * Scope calculations run on [Dispatchers.Default] downstream of the already-shared frame
+     * flow, at most once per frame, and only for scope windows that are actually visible. The
+     * screen just draws these snapshots; it never computes scope math during composition.
+     */
+    val scopes: StateFlow<ScopeSnapshot> = frames
+        .map { processed ->
+            val windows = uiState.value.windows
+            val cleanFrame = processed.scopeSource
+            ScopeSnapshot(
+                waveform = if (windows[ToolId.WAVEFORM]?.visible == true) {
+                    ScopeCalculator.waveform(cleanFrame)
+                } else {
+                    null
+                },
+                histogram = if (windows[ToolId.HISTOGRAM]?.visible == true) {
+                    ScopeCalculator.histogram(cleanFrame)
+                } else {
+                    null
+                },
+                parade = if (windows[ToolId.PARADE]?.visible == true) {
+                    ScopeCalculator.parade(cleanFrame)
+                } else {
+                    null
+                },
+            )
+        }
+        .flowOn(Dispatchers.Default)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(SHARE_STOP_TIMEOUT_MS),
+            initialValue = ScopeSnapshot(null, null, null),
+        )
 
     init {
         _uiState.update { it.copy(frames = frames) }

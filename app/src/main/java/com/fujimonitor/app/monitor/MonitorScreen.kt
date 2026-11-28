@@ -46,7 +46,6 @@ import com.fujimonitor.core.Size
 import com.fujimonitor.imaging.pipeline.ProcessedFrame
 import com.fujimonitor.imaging.scope.HistogramData
 import com.fujimonitor.imaging.scope.ParadeData
-import com.fujimonitor.imaging.scope.ScopeCalculator
 import com.fujimonitor.imaging.scope.WaveformData
 import com.fujimonitor.monitor.overlay.GuideLayer
 import com.fujimonitor.monitor.overlay.GuideStyle
@@ -72,6 +71,7 @@ fun MonitorScreen(
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val processed by viewModel.frames.collectAsState(initial = null as ProcessedFrame?)
+    val scopes by viewModel.scopes.collectAsState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var viewport by remember { mutableStateOf(Size(1, 1)) }
@@ -141,6 +141,7 @@ fun MonitorScreen(
                             ToolContent(
                                 id = window.id,
                                 frame = processed,
+                                scopes = scopes,
                                 state = uiState,
                                 frameRect = frameRect,
                                 viewport = viewport,
@@ -200,24 +201,18 @@ private fun MonitorToolBar(
 private fun ToolContent(
     id: ToolId,
     frame: ProcessedFrame?,
+    scopes: ScopeSnapshot,
     state: MonitorUiState,
     frameRect: Rect,
     viewport: Size,
     viewModel: MonitorViewModel,
 ) {
     when (id) {
-        ToolId.WAVEFORM -> frame?.scopeSource?.let { source ->
-            val data = remember(source) { ScopeCalculator.waveform(source) }
-            WaveformCanvas(data)
-        }
-        ToolId.HISTOGRAM -> frame?.scopeSource?.let { source ->
-            val data = remember(source) { ScopeCalculator.histogram(source) }
-            HistogramCanvas(data)
-        }
-        ToolId.PARADE -> frame?.scopeSource?.let { source ->
-            val data = remember(source) { ScopeCalculator.parade(source) }
-            ParadeCanvas(data)
-        }
+        // Scope math is done in the ViewModel on Dispatchers.Default; composition only draws
+        // the snapshot for the visible window.
+        ToolId.WAVEFORM -> scopes.waveform?.let { WaveformCanvas(it) }
+        ToolId.HISTOGRAM -> scopes.histogram?.let { HistogramCanvas(it) }
+        ToolId.PARADE -> scopes.parade?.let { ParadeCanvas(it) }
         ToolId.FALSE_COLOR -> InfoPanel(
             if (state.showFalseColor) "False color ON" else "False color OFF",
         )
