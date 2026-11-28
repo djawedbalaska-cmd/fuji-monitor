@@ -1,6 +1,7 @@
 package com.fujimonitor.monitor.timecode
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class TimecodeTest {
@@ -41,8 +42,10 @@ class TimecodeTest {
         assertEquals("00:00:00:00", TimecodeState(50, 50L * 86_400).formatted())
     }
 
-    @Test(expected = IllegalArgumentException::class)
+    @Test
     fun rejects_non_positive_frame_rate() {
-        TimecodeState(0, 0).formatted()
+        assertThrows(IllegalArgumentException::class.java) { TimecodeState(0, 0) }
+        assertThrows(IllegalArgumentException::class.java) { TimecodeState(-25, 0) }
+        assertEquals("00:00:00:00", TimecodeState(25, 0).formatted())
     }
 }
