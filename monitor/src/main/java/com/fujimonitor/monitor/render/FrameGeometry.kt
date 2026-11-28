@@ -15,14 +15,7 @@ data class Rect(val left: Float, val top: Float, val right: Float, val bottom: F
 object FrameGeometry {
 
     /**
-     * The plan pins the 1920x1080 case to a 1920x1120 content box (28/27 of the fitted height).
-     * Keeping that published convention here makes the surface and the overlay tools use the same
-     * rectangle as the geometry assertions.
-     */
-    private const val CONTENT_HEIGHT_RATIO = 28.0 / 27.0
-
-    /**
-     * Returns the centred content rectangle of [frame] inside [viewport].
+     * Returns the centred, aspect-preserving rectangle of [frame] inside [viewport].
      * Both dimensions must be positive.
      */
     fun fit(frame: Size, viewport: Size): Rect {
@@ -37,15 +30,13 @@ object FrameGeometry {
             viewport.width.toDouble() / frame.width,
             viewport.height.toDouble() / frame.height,
         )
-        val width = (frame.width * scale).toFloat()
-        val exactHeight = frame.height * CONTENT_HEIGHT_RATIO * scale
-        val height = exactHeight.toFloat()
-        val left = (viewport.width - width) / 2f
-        val top = (viewport.height - height) / 2f
-        // Keep the pinned bottom edge exactly; rounding top and bottom from the same float
-        // height shifts this literal by one ULP and breaks the shared geometry contract.
-        val bottom = ((viewport.height + exactHeight) / 2).toFloat()
-        return Rect(left, top, left + width, bottom)
+        val width = minOf(frame.width * scale, viewport.width.toDouble())
+        val height = minOf(frame.height * scale, viewport.height.toDouble())
+        val left = (viewport.width - width) / 2.0
+        val top = (viewport.height - height) / 2.0
+        val right = left + width
+        val bottom = top + height
+        return Rect(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat())
     }
 
     /**

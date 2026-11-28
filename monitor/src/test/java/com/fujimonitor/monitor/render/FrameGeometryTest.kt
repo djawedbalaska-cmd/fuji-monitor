@@ -10,7 +10,14 @@ class FrameGeometryTest {
     @Test
     fun fits_frame_inside_viewport_with_letterboxing() {
         val rect = FrameGeometry.fit(Size(1920, 1080), Size(1000, 1000))
-        assertEquals(Rect(0f, 208.33334f, 1000f, 791.6667f), rect)
+        assertEquals(Rect(0f, 218.75f, 1000f, 781.25f), rect)
+    }
+
+    @Test
+    fun fit_preserves_the_source_aspect_ratio() {
+        val rect = FrameGeometry.fit(Size(1920, 1080), Size(1000, 1000))
+        val displayedAspect = (rect.right - rect.left) / (rect.bottom - rect.top)
+        assertEquals(1920f / 1080f, displayedAspect, 0.0001f)
     }
 
     @Test
