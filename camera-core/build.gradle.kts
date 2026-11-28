@@ -9,6 +9,22 @@ android {
 
     defaultConfig {
         minSdk = 30
+
+        externalNativeBuild {
+            cmake {
+                arguments += listOf(
+                    "-DLIBFUJI_COMMIT=${libs.versions.libfuji.get()}",
+                    "-DLIBPICT_COMMIT=${libs.versions.libpict.get()}",
+                )
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
     }
 
     compileOptions {

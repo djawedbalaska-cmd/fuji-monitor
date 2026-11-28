@@ -10,6 +10,8 @@ androidxCore = "1.15.0"
 androidxActivity = "1.9.3"
 espresso = "3.6.1"
 droiduvc = "0.2.1"
+libfuji = "59034fb7aa26a7a62f9c20e2f5f9442454753c1f"
+libpict = "753a1c6f5b49fb7c006215b26c8c915da965c782"
 
 [libraries]
 androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "androidxCore" }
