@@ -31,6 +31,35 @@ class FujiFrameHeaderTest {
     }
 
     @Test
+    fun accepts_marker_bytes_other_than_the_sample_values() {
+        val info = FujiFrameHeader.parse(
+            header(640, 480, 1).apply {
+                this[0] = 0xAA.toByte()
+                this[1] = 0xBB.toByte()
+            },
+        ).getOrThrow()
+        assertEquals(FujiFrameInfo(640, 480, 18, 1), info)
+    }
+
+    @Test
+    fun rejects_negative_jpeg_length_with_high_bit_set() {
+        // 0x8000_0000 read as a signed big-endian Int is Int.MIN_VALUE; a negative payload
+        // length must never reach downstream packet slicing.
+        assertTrue(FujiFrameHeader.parse(header(640, 480, 0x8000_0000.toInt())).isFailure)
+        assertTrue(FujiFrameHeader.parse(header(640, 480, -1)).isFailure)
+    }
+
+    @Test
+    fun rejects_non_positive_dimensions() {
+        listOf(0 to 480, -1 to 480, 640 to 0, 640 to -1).forEach { (width, height) ->
+            assertTrue(
+                "expected failure for ${width}x$height",
+                FujiFrameHeader.parse(header(width, height, 1)).isFailure,
+            )
+        }
+    }
+
+    @Test
     fun rejects_header_that_is_too_short() {
         assertTrue(FujiFrameHeader.parse(ByteArray(17)).isFailure)
     }

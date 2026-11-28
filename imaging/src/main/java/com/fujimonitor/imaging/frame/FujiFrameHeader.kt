@@ -19,7 +19,7 @@ data class FujiFrameInfo(
  * Layout (offsets in bytes, multi-byte fields are big-endian 32-bit integers):
  *
  * ```
- * 0..1   protocol marker (0x01 0x02)
+ * 0..1   protocol marker (value not pinned by the spec; ignored)
  * 2..3   reserved
  * 4..7   frame width in pixels
  * 8..11  frame height in pixels
@@ -41,17 +41,28 @@ object FujiFrameHeader {
     /**
      * Parses [header] into a [FujiFrameInfo].
      *
-     * Returns [Result.failure] when [header] is not exactly [HEADER_SIZE] bytes long.
+     * Returns [Result.failure] when [header] is not exactly [HEADER_SIZE] bytes long, when either
+     * dimension is not positive, or when the JPEG length is negative (a high bit set in the
+     * 32-bit field). The protocol marker bytes are deliberately not validated: their values are
+     * not pinned by the spec and must not reject frames from real cameras.
      */
     fun parse(header: ByteArray): Result<FujiFrameInfo> = runCatching {
         require(header.size == HEADER_SIZE) {
             "Fuji frame header must be $HEADER_SIZE bytes, was ${header.size}"
         }
+        val width = readInt(header, WIDTH_OFFSET)
+        val height = readInt(header, HEIGHT_OFFSET)
+        val jpegLength = readInt(header, JPEG_LENGTH_OFFSET)
+
+        require(width > 0) { "Fuji frame width must be positive, was $width" }
+        require(height > 0) { "Fuji frame height must be positive, was $height" }
+        require(jpegLength >= 0) { "Fuji frame JPEG length must not be negative, was $jpegLength" }
+
         FujiFrameInfo(
-            width = readInt(header, WIDTH_OFFSET),
-            height = readInt(header, HEIGHT_OFFSET),
+            width = width,
+            height = height,
             jpegOffset = HEADER_SIZE,
-            jpegLength = readInt(header, JPEG_LENGTH_OFFSET),
+            jpegLength = jpegLength,
         )
     }
 
