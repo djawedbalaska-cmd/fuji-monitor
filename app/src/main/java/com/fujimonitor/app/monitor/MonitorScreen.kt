@@ -68,6 +68,8 @@ import kotlinx.coroutines.withContext
 fun MonitorScreen(
     viewModel: MonitorViewModel,
     modifier: Modifier = Modifier,
+    /** Optional session controls (connection state, reconnect, other session actions). */
+    trailingControls: (@Composable () -> Unit)? = null,
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val processed by viewModel.frames.collectAsState(initial = null as ProcessedFrame?)
@@ -105,6 +107,7 @@ fun MonitorScreen(
                 state = uiState,
                 onPickLut = { lutLauncher.launch("*/*") },
                 onToggleTool = { viewModel.toggleTool(it) },
+                trailingControls = trailingControls,
             )
 
             Box(
@@ -160,6 +163,7 @@ private fun MonitorToolBar(
     state: MonitorUiState,
     onPickLut: () -> Unit,
     onToggleTool: (ToolId) -> Unit,
+    trailingControls: (@Composable () -> Unit)? = null,
 ) {
     Row(
         modifier = Modifier
@@ -194,6 +198,9 @@ private fun MonitorToolBar(
             fontFamily = FontFamily.Monospace,
             style = MaterialTheme.typography.labelMedium,
         )
+        if (trailingControls != null) {
+            Row(verticalAlignment = Alignment.CenterVertically) { trailingControls() }
+        }
     }
 }
 

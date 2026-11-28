@@ -185,6 +185,8 @@ class MonitorViewModel(
 
     /** Maps a viewport tap through the displayed frame rect and sends an AF point command. */
     fun onTap(point: Offset, frameRect: Rect) {
+        // Video-only transports have no camera command channel; never even attempt a send.
+        if (!source.capabilities.controlsAvailable) return
         val normalized = FrameGeometry.mapPoint(point, frameRect)
         viewModelScope.launch {
             source.send(CameraCommand.SetAFPoint(normalized.x, normalized.y))

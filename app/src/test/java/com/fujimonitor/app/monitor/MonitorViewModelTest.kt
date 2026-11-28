@@ -3,6 +3,9 @@ package com.fujimonitor.app.monitor
 import androidx.compose.ui.geometry.Offset
 import androidx.lifecycle.viewModelScope
 import com.fujimonitor.core.CameraCommand
+import com.fujimonitor.core.CameraSource
+import com.fujimonitor.core.QualityPreset
+import com.fujimonitor.core.SourceCapabilities
 import com.fujimonitor.core.demo.DemoSource
 import com.fujimonitor.monitor.overlay.InMemoryOverlayLayoutDelegate
 import com.fujimonitor.monitor.overlay.OverlayLayoutStore
@@ -57,6 +60,23 @@ class MonitorViewModelTest {
         val vm = MonitorViewModel(source, OverlayLayoutStore())
         vm.onTap(Offset(500f, 400f), Rect(0f, 100f, 1000f, 700f))
         assertEquals(CameraCommand.SetAFPoint(0.5f, 0.5f), source.commands.last())
+    }
+
+    @Test
+    fun tap_sends_no_camera_command_for_video_only_sources() = runTest {
+        val demo = DemoSource(25)
+        val videoOnly = object : CameraSource by demo {
+            override val capabilities = SourceCapabilities(
+                controlsAvailable = false,
+                supportedQualities = QualityPreset.entries.toList(),
+                fps = 25f,
+            )
+        }
+        val vm = MonitorViewModel(videoOnly, OverlayLayoutStore())
+
+        vm.onTap(Offset(500f, 400f), Rect(0f, 100f, 1000f, 700f))
+
+        assertTrue(demo.commands.isEmpty())
     }
 
     @Test
