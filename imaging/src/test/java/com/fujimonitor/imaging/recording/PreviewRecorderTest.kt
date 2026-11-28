@@ -44,6 +44,56 @@ class PreviewRecorderTest {
         assertFalse(recorder.isRecording)
     }
 
+    @Test
+    fun encoder_start_failure_resets_state_and_allows_a_retry() = runTest {
+        val encoder = ThrowingOnceEncoder()
+        val recorder = PreviewRecorder(encoder)
+        val output = File("preview.mp4")
+
+        val failed = recorder.start(flowOf(frame()), output)
+        failed.join()
+
+        assertTrue(failed.isCompleted)
+        assertFalse(recorder.isRecording)
+        assertEquals(0, encoder.successfulStarts)
+
+        val retry = recorder.start(flowOf(frame()), output)
+        retry.join()
+
+        assertFalse(retry.isCancelled)
+        assertTrue(recorder.isRecording)
+        assertEquals(1, encoder.successfulStarts)
+        assertEquals(1, encoder.encodedFrames)
+        assertEquals(output, recorder.stop())
+        assertFalse(recorder.isRecording)
+    }
+
+    private class ThrowingOnceEncoder : Encoder {
+        private val attempts = AtomicInteger()
+        private val successes = AtomicInteger()
+        private val encoded = AtomicInteger()
+
+        val successfulStarts: Int get() = successes.get()
+        val encodedFrames: Int get() = encoded.get()
+
+        @Volatile
+        private var output: File? = null
+
+        override fun start(width: Int, height: Int, fps: Float, output: File) {
+            if (attempts.getAndIncrement() == 0) {
+                throw IllegalStateException("encoder unavailable")
+            }
+            successes.incrementAndGet()
+            this.output = output
+        }
+
+        override fun encode(frame: PreviewFrame) {
+            encoded.incrementAndGet()
+        }
+
+        override fun stop(): File = requireNotNull(output)
+    }
+
     private class FakeEncoder : Encoder {
         private val encoded = AtomicInteger()
         private val starts = AtomicInteger()

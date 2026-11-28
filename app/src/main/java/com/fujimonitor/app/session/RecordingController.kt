@@ -51,9 +51,20 @@ class RecordingController(
         }
     }
 
-    /** Cancels pending camera commands and stops an active preview recording. */
+    /**
+     * Stops an active preview recording and an active camera REC, then cancels the scope.
+     * The RecordStop is sent through the same Unconfined path as a normal toggle, so with a
+     * synchronous source the command reaches it before dispose returns.
+     */
     fun dispose() {
-        scope.cancel()
         if (recorder.isRecording) recorder.stop()
+        if (cameraRecording.getAndSet(false)) {
+            val stopJob = scope.launch {
+                runCatching { source.send(CameraCommand.RecordStop) }
+            }
+            stopJob.invokeOnCompletion { scope.cancel() }
+        } else {
+            scope.cancel()
+        }
     }
 }

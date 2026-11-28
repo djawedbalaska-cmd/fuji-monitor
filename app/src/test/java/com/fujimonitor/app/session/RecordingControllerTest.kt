@@ -66,6 +66,28 @@ class RecordingControllerTest {
     }
 
     @Test
+    fun dispose_stops_preview_and_active_camera_recording() = runTest {
+        val source = DemoSource(25)
+        val encoder = FakeEncoder()
+        val recorder = PreviewRecorder(encoder)
+        val controller = RecordingController(source, recorder)
+
+        controller.onCameraRecToggle(true)
+        controller.onPreviewRecordToggle(true, flowOf(frame()), File("phone.mp4"))
+        encoder.started.await()
+
+        controller.dispose()
+
+        assertFalse(controller.cameraRecActive)
+        assertFalse(recorder.isRecording)
+        assertEquals(1, encoder.stopCount)
+        assertEquals(
+            listOf(CameraCommand.RecordStart, CameraCommand.RecordStop),
+            source.commands.toList(),
+        )
+    }
+
+    @Test
     fun stopping_preview_recording_sends_no_camera_commands() = runTest {
         val source = DemoSource(25)
         val encoder = FakeEncoder()

@@ -11,6 +11,19 @@ import java.io.File
 import kotlin.math.roundToInt
 
 /**
+ * Quality heuristic for phone-side H.264 recording: roughly 0.15 bits per pixel per frame,
+ * bounded to a range that is sensible for mobile encoding and MP4 files.
+ */
+internal fun suggestedBitRate(width: Int, height: Int, fps: Float): Int =
+    (width.toDouble() * height * fps * BITS_PER_PIXEL_PER_FRAME)
+        .roundToInt()
+        .coerceIn(MIN_BIT_RATE, MAX_BIT_RATE)
+
+private const val BITS_PER_PIXEL_PER_FRAME = 0.15
+private const val MIN_BIT_RATE = 1_000_000
+private const val MAX_BIT_RATE = 20_000_000
+
+/**
  * H.264/MP4 encoder for phone-side preview recording.
  *
  * There is exactly one video track and no audio or timecode track. Frames are drawn from
@@ -33,9 +46,7 @@ class MediaCodecEncoder : Encoder {
         require(width > 0 && height > 0) { "Invalid frame size: ${width}x$height" }
         require(fps > 0f) { "Invalid frame rate: $fps" }
 
-        val bitRate = (width.toLong() * height * fps.roundToInt() * BITS_PER_PIXEL)
-            .coerceIn(MIN_BIT_RATE.toLong(), Int.MAX_VALUE.toLong())
-            .toInt()
+        val bitRate = suggestedBitRate(width, height, fps)
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height)
         format.setInteger(
             MediaFormat.KEY_COLOR_FORMAT,
@@ -103,18 +114,25 @@ class MediaCodecEncoder : Encoder {
         val encoder = requireNotNull(codec) { "Encoder is not started" }
         val writer = requireNotNull(muxer) { "Muxer is not started" }
         val info = MediaCodec.BufferInfo()
+        var emptyDrains = 0
 
         while (true) {
             when (val index = encoder.dequeueOutputBuffer(info, DRAIN_TIMEOUT_US)) {
-                MediaCodec.INFO_TRY_AGAIN_LATER -> if (!endOfStream) return
+                MediaCodec.INFO_TRY_AGAIN_LATER -> {
+                    emptyDrains++
+                    // After EOS the codec may never produce another buffer; do not spin forever.
+                    if (!endOfStream || emptyDrains >= MAX_EMPTY_DRAINS) return
+                }
                 MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                    emptyDrains = 0
                     check(videoTrack < 0) { "Unexpected second video format" }
                     videoTrack = writer.addTrack(encoder.outputFormat)
                     writer.start()
                     muxerStarted = true
                 }
-                MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED -> Unit
+                MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED -> emptyDrains = 0
                 else -> {
+                    emptyDrains = 0
                     if (index < 0) error("Unexpected encoder result: $index")
                     val buffer = encoder.getOutputBuffer(index)
                         ?: error("Encoder returned no output buffer")
@@ -159,9 +177,8 @@ class MediaCodecEncoder : Encoder {
     }
 
     private companion object {
-        const val BITS_PER_PIXEL = 4L
-        const val MIN_BIT_RATE = 256_000
         const val I_FRAME_INTERVAL_SECONDS = 1
         const val DRAIN_TIMEOUT_US = 0L
+        const val MAX_EMPTY_DRAINS = 3
     }
 }
