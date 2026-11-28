@@ -32,6 +32,7 @@ kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serializa
 junit = { module = "junit:junit", version.ref = "junit" }
 robolectric = { module = "org.robolectric:robolectric", version.ref = "robolectric" }
 droiduvc = { module = "io.github.mikimn:droiduvc-compose", version.ref = "droiduvc" }
+droiduvc-core = { module = "io.github.mikimn:droiduvc", version.ref = "droiduvc" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

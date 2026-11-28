@@ -47,6 +47,7 @@ kotlin {
 
 dependencies {
     api(libs.kotlinx.coroutines.core)
+    api(libs.droiduvc.core)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
