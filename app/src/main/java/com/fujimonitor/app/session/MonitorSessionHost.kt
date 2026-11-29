@@ -1,8 +1,5 @@
 package com.fujimonitor.app.session
 
-import androidx.compose.material3.Button
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -11,7 +8,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import com.fujimonitor.app.connect.CameraConnectGate
@@ -94,19 +90,17 @@ internal fun MonitorSessionHost(
     MonitorScreen(
         viewModel = monitorViewModel,
         modifier = modifier,
+        status = connectionState,
         capture = captureController,
-        trailingControls = {
-            Text(
-                text = connectionState.label(),
-                color = Color.White,
-                style = MaterialTheme.typography.labelSmall,
-            )
-            Button(onClick = onRetry) { Text("Reconnect") }
+        onRetry = onRetry,
+        onBackToSources = onBackToSources,
+        cameraControls = if (controlViewModel.controlsAvailable) {
+            { ControlPanel(controlViewModel) }
+        } else {
+            null
         },
+        onCameraRecToggle = controlViewModel::onRecToggle,
     )
-    if (controlViewModel.controlsAvailable) {
-        ControlPanel(controlViewModel)
-    }
 }
 
 @Suppress("UNCHECKED_CAST")
@@ -120,11 +114,4 @@ internal fun monitorViewModelFactory(
         }
         throw IllegalArgumentException("Unknown ViewModel: $modelClass")
     }
-}
-
-internal fun ConnectionState.label(): String = when (this) {
-    ConnectionState.Disconnected -> "Disconnected"
-    ConnectionState.Connecting -> "Connecting…"
-    ConnectionState.Connected -> "Connected"
-    is ConnectionState.Error -> "Error: $message"
 }

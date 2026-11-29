@@ -5,20 +5,26 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -40,12 +46,20 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.fujimonitor.app.session.CaptureUiState
 import com.fujimonitor.app.session.PreviewCaptureActions
+import com.fujimonitor.app.ui.MonitorPalette
+import com.fujimonitor.app.ui.MonitorTestTags
+import com.fujimonitor.core.ConnectionState
 import com.fujimonitor.core.PreviewFrame
 import com.fujimonitor.core.QualityPreset
 import com.fujimonitor.core.Size
@@ -68,17 +82,25 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Full monitor screen: GL preview, tool picker, `.cube` loader and one floating window per
- * visible tool. Every window reads the same shared processed frame; no tool reprocesses pixels.
+ * Full-screen monitor: the live feed fills the display, chrome floats over it, and every tool
+ * reads the same shared processed frame. The bars are deliberately compact so a 360dp phone keeps
+ * all critical controls reachable without covering the picture.
  */
 @Composable
 fun MonitorScreen(
     viewModel: MonitorViewModel,
     modifier: Modifier = Modifier,
-    /** Optional session controls (connection state, reconnect, other session actions). */
-    trailingControls: (@Composable () -> Unit)? = null,
+    status: ConnectionState = ConnectionState.Disconnected,
     /** Phone-side capture actions; a no-op default keeps previews and tests camera-free. */
     capture: PreviewCaptureActions = PreviewCaptureActions.NoOp,
+    onRetry: () -> Unit = {},
+    onBackToSources: () -> Unit = {},
+    /** Camera controls stay hidden until the Cam button is tapped. */
+    cameraControls: (@Composable () -> Unit)? = null,
+    /** True when no processed frame has arrived for long enough to indicate live-view loss. */
+    frameStale: Boolean = false,
+    /** Camera REC lives on the control channel, never in the phone-side recorder. */
+    onCameraRecToggle: () -> Unit = {},
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val processed by viewModel.frames.collectAsState(initial = null as ProcessedFrame?)
@@ -87,6 +109,7 @@ fun MonitorScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var viewport by remember { mutableStateOf(Size(1, 1)) }
+    var showCameraControls by remember { mutableStateOf(false) }
 
     // Display pixels are derived from the already-processed shared frame. This is only a cheap
     // copy into a PreviewFrame for the GL host, never a second RenderPipeline invocation.
@@ -112,26 +135,7 @@ fun MonitorScreen(
     }
 
     MaterialTheme {
-        Column(modifier = modifier.fillMaxSize().background(Color.Black)) {
-            MonitorToolBar(
-                state = uiState,
-                quality = uiState.quality,
-                onQualityPicked = { preset ->
-                    scope.launch { viewModel.setQuality(preset) }
-                },
-                onPickLut = { lutLauncher.launch("*/*") },
-                onToggleTool = { viewModel.toggleTool(it) },
-                onResetTimecode = viewModel::resetTimecode,
-                capture = MonitorCaptureControls(
-                    state = captureState,
-                    onToggleRecording = { capture.toggleRecording(viewModel.cleanFrames) },
-                    onGrabStill = {
-                        scope.launch { capture.grabStill(processed?.scopeSource) }
-                    },
-                ),
-                trailingControls = trailingControls,
-            )
-
+        Box(modifier = modifier.fillMaxSize().background(MonitorPalette.Background)) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -176,100 +180,286 @@ fun MonitorScreen(
                     }
                 }
             }
+
+            MonitorTopBar(
+                status = status,
+                timecode = uiState.timecode,
+                modifier = Modifier.align(Alignment.TopCenter),
+            )
+
+            MonitorBottomBar(
+                state = uiState,
+                quality = uiState.quality,
+                onQualityPicked = { preset ->
+                    scope.launch { viewModel.setQuality(preset) }
+                },
+                onPickLut = { lutLauncher.launch("*/*") },
+                onToggleTool = { viewModel.toggleTool(it) },
+                onResetTimecode = viewModel::resetTimecode,
+                onToggleCameraControls = { showCameraControls = !showCameraControls },
+                onRetry = onRetry,
+                capture = MonitorCaptureControls(
+                    state = captureState,
+                    onToggleRecording = { capture.toggleRecording(viewModel.cleanFrames) },
+                    onGrabStill = {
+                        scope.launch { capture.grabStill(processed?.scopeSource) }
+                    },
+                ),
+                onCameraRecToggle = onCameraRecToggle,
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
+
+            if (showCameraControls && cameraControls != null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(end = 8.dp)
+                        .background(MonitorPalette.Panel, RoundedCornerShape(6.dp))
+                        .border(1.dp, MonitorPalette.Border, RoundedCornerShape(6.dp))
+                        .padding(8.dp),
+                ) {
+                    cameraControls()
+                }
+            }
+
+            if (frameStale) {
+                MonitorReconnectOverlay(
+                    onRetry = onRetry,
+                    onBackToSources = onBackToSources,
+                    modifier = Modifier.align(Alignment.Center),
+                )
+            }
         }
     }
 }
 
-/** Toolbar callbacks for phone-side capture, kept separate from camera REC. */
-internal data class MonitorCaptureControls(
+/** Thin translucent status strip: connection state on the left, monospaced timecode on the right. */
+@Composable
+fun MonitorTopBar(
+    status: ConnectionState,
+    timecode: String,
+    modifier: Modifier = Modifier,
+) {
+    val (label, color) = when (status) {
+        ConnectionState.Connected -> "LIVE" to MonitorPalette.Live
+        is ConnectionState.Error -> "ERROR" to MonitorPalette.Rec
+        else -> "RECONNECT" to MonitorPalette.Wave
+    }
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(MonitorPalette.Panel)
+            .border(1.dp, MonitorPalette.Border)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            color = color,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+        )
+        if (status is ConnectionState.Error) {
+            Text(
+                text = status.message,
+                color = MonitorPalette.Text,
+                fontSize = 10.sp,
+                modifier = Modifier.padding(start = 8.dp).weight(1f),
+            )
+        } else {
+            Spacer(Modifier.weight(1f))
+        }
+        Text(
+            text = timecode,
+            color = MonitorPalette.Text,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 12.sp,
+        )
+    }
+}
+
+/** Callbacks for phone-side capture, kept separate from camera REC. */
+data class MonitorCaptureControls(
     val state: CaptureUiState,
     val onToggleRecording: () -> Unit,
     val onGrabStill: () -> Unit,
 )
 
+/**
+ * Horizontally scrollable icon strip. The first seven controls are fixed at 40dp so all of them
+ * remain on screen at 360dp; less critical tools follow in the same strip.
+ */
 @Composable
-internal fun MonitorToolBar(
+fun MonitorBottomBar(
     state: MonitorUiState,
     quality: QualityPreset,
     onQualityPicked: (QualityPreset) -> Unit,
     onPickLut: () -> Unit,
     onToggleTool: (ToolId) -> Unit,
     onResetTimecode: () -> Unit,
+    onToggleCameraControls: () -> Unit,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier,
     capture: MonitorCaptureControls? = null,
-    trailingControls: (@Composable () -> Unit)? = null,
+    onCameraRecToggle: () -> Unit = {},
 ) {
     var qualityExpanded by remember { mutableStateOf(false) }
-    Row(
-        modifier = Modifier
+    var toolsExpanded by remember { mutableStateOf(false) }
+
+    Box(
+        modifier = modifier
+            .semantics { testTag = MonitorTestTags.BOTTOM_BAR }
             .fillMaxWidth()
-            .background(Color(0xFF181C20))
-            .padding(horizontal = 8.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .background(MonitorPalette.Panel)
+            .border(1.dp, MonitorPalette.Border),
     ) {
-        Button(onClick = onPickLut) { Text(text = "Load .cube") }
-        Box {
-            Button(onClick = { qualityExpanded = true }) {
-                Text(text = "Quality: ${quality.label()}")
-            }
-            DropdownMenu(
-                expanded = qualityExpanded,
-                onDismissRequest = { qualityExpanded = false },
-            ) {
-                QualityPreset.entries.forEach { preset ->
-                    DropdownMenuItem(
-                        text = { Text(text = preset.label()) },
-                        onClick = {
-                            qualityExpanded = false
-                            onQualityPicked(preset)
-                        },
-                    )
-                }
-            }
-        }
-        Button(onClick = onResetTimecode) { Text(text = "Reset TC") }
-        if (capture != null) {
-            Button(onClick = capture.onToggleRecording) {
-                Text(text = if (capture.state.recording) "Stop preview" else "Rec preview")
-            }
-            Button(onClick = capture.onGrabStill) { Text(text = "Grab still") }
-            capture.state.error?.let { message ->
-                Text(text = message, color = Color(0xFFFF8A80), style = MaterialTheme.typography.labelSmall)
-            } ?: capture.state.status?.let { message ->
-                Text(text = message, color = Color(0xFFB0BEC5), style = MaterialTheme.typography.labelSmall)
-            }
-        }
         Row(
             modifier = Modifier
-                .weight(1f)
-                .horizontalScroll(rememberScrollState()),
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 2.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            ToolId.entries.forEach { id ->
-                FilterChip(
-                    selected = state.windows[id]?.visible ?: false,
-                    onClick = { onToggleTool(id) },
-                    label = {
-                        Text(
-                            text = id.name,
-                            style = MaterialTheme.typography.labelSmall,
+            BarButton("Cam", MonitorTestTags.CAM, onToggleCameraControls)
+            BarButton("Rec", MonitorTestTags.REC, onCameraRecToggle, MonitorPalette.Rec)
+            BarButton("Grab", MonitorTestTags.GRAB, { capture?.onGrabStill?.invoke() })
+            Box {
+                BarButton(qualityLabel(quality), MonitorTestTags.QUALITY, { qualityExpanded = true })
+                DropdownMenu(
+                    expanded = qualityExpanded,
+                    onDismissRequest = { qualityExpanded = false },
+                ) {
+                    QualityPreset.entries.forEach { preset ->
+                        DropdownMenuItem(
+                            text = { Text(text = qualityLabel(preset)) },
+                            onClick = {
+                                qualityExpanded = false
+                                onQualityPicked(preset)
+                            },
                         )
-                    },
-                    modifier = Modifier.padding(end = 4.dp),
+                    }
+                }
+            }
+            BarButton("TC", MonitorTestTags.RESET_TC, onResetTimecode)
+            Box {
+                BarButton("Tools", MonitorTestTags.TOOLS, { toolsExpanded = true })
+                DropdownMenu(
+                    expanded = toolsExpanded,
+                    onDismissRequest = { toolsExpanded = false },
+                ) {
+                    ToolId.entries.forEach { id ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = id.name,
+                                    color = if (state.windows[id]?.visible == true) {
+                                        MonitorPalette.Live
+                                    } else {
+                                        MonitorPalette.Text
+                                    },
+                                )
+                            },
+                            onClick = {
+                                toolsExpanded = false
+                                onToggleTool(id)
+                            },
+                        )
+                    }
+                }
+            }
+            BarButton("LUT", MonitorTestTags.LUT, onPickLut)
+            BarButton("Retry", "retry-button", onRetry, MonitorPalette.Muted)
+            capture?.let { controls ->
+                BarButton(
+                    label = "PRec",
+                    tag = "preview-rec-button",
+                    onClick = controls.onToggleRecording,
+                    color = if (controls.state.recording) MonitorPalette.Rec else MonitorPalette.Muted,
                 )
             }
-        }
-        Text(
-            text = state.timecode,
-            color = Color.White,
-            fontFamily = FontFamily.Monospace,
-            style = MaterialTheme.typography.labelMedium,
-        )
-        if (trailingControls != null) {
-            Row(verticalAlignment = Alignment.CenterVertically) { trailingControls() }
+            ToolId.entries.forEach { id ->
+                BarButton(
+                    label = id.name.take(4),
+                    tag = "tool-${id.name.lowercase()}",
+                    onClick = { onToggleTool(id) },
+                    color = if (state.windows[id]?.visible == true) MonitorPalette.Live else MonitorPalette.Muted,
+                )
+            }
         }
     }
 }
 
-private fun QualityPreset.label(): String = when (this) {
+@Composable
+private fun BarButton(
+    label: String,
+    tag: String,
+    onClick: () -> Unit,
+    color: Color = MonitorPalette.Text,
+) {
+    val shape = RoundedCornerShape(4.dp)
+    Box(
+        modifier = Modifier
+            .width(40.dp)
+            .height(40.dp)
+            .background(MonitorPalette.Panel, shape)
+            .border(1.dp, MonitorPalette.Border, shape)
+            .clickable(onClick = onClick)
+            .semantics {
+                testTag = tag
+                contentDescription = label
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label.uppercase(),
+            color = color,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+        )
+    }
+}
+
+/** Centred, unmissable prompt when the camera stops sending live frames. */
+@Composable
+private fun MonitorReconnectOverlay(
+    onRetry: () -> Unit,
+    onBackToSources: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .background(MonitorPalette.Panel, RoundedCornerShape(6.dp))
+            .border(1.dp, MonitorPalette.Rec, RoundedCornerShape(6.dp))
+            .semantics { testTag = MonitorTestTags.RECONNECT_OVERLAY }
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            text = "Live view interrupted",
+            color = MonitorPalette.Rec,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold,
+        )
+        Text(
+            text = "No live view from camera. Check camera output and Wi-Fi connection.",
+            color = MonitorPalette.Muted,
+            fontSize = 10.sp,
+            textAlign = TextAlign.Center,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = onRetry) { Text("Reconnect") }
+            Button(onClick = onBackToSources) { Text("Back to sources") }
+        }
+    }
+}
+
+private fun qualityLabel(preset: QualityPreset): String = when (preset) {
     QualityPreset.LOW -> "Low"
     QualityPreset.MEDIUM -> "Medium"
     QualityPreset.HIGH -> "High"
