@@ -38,6 +38,7 @@ import com.fujimonitor.app.session.MonitorService
 import com.fujimonitor.app.session.MonitorSessionHost
 import com.fujimonitor.app.session.ScreenOnSessionController
 import com.fujimonitor.app.session.SourceSwitcher
+import com.fujimonitor.core.SourceType
 import com.fujimonitor.core.demo.DemoSource
 import com.fujimonitor.core.uvc.UsbPermissionRequester
 import com.fujimonitor.core.uvc.UvcSource
@@ -192,6 +193,14 @@ internal fun FujiMonitorApp(
             connection = source.connectionState,
             captureDirectory = captureDirectory,
             onRetry = { connectAttempt++ },
+            onReconnect = {
+                // The app owns reconnection so there is exactly one connect call for this action.
+                scope.launch(Dispatchers.IO) {
+                    source.disconnect()
+                    source.connect()
+                }
+                if (source.type == SourceType.WIFI) screen = AppScreen.CameraConnect
+            },
             onLiveViewReady = { screen = AppScreen.Monitor },
             onBackToSources = ::backToSources,
             onStopSession = ::stopSession,

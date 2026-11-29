@@ -15,6 +15,7 @@ import com.fujimonitor.app.connect.CameraConnectScreen
 import com.fujimonitor.app.connect.CameraConnectStatus
 import com.fujimonitor.app.control.ControlPanel
 import com.fujimonitor.app.control.ControlViewModel
+import com.fujimonitor.app.monitor.FrameWatchdog
 import com.fujimonitor.app.monitor.MonitorScreen
 import com.fujimonitor.app.monitor.MonitorViewModel
 import com.fujimonitor.app.navigation.AppScreen
@@ -38,7 +39,10 @@ internal fun MonitorSessionHost(
     screen: AppScreen,
     connection: Flow<ConnectionState>,
     captureDirectory: File,
+    /** Retry from the connect page; increments the app's connect attempt. */
     onRetry: () -> Unit,
+    /** Reconnect from the live-view loss overlay; reconnects and re-enters Wi‑Fi setup if needed. */
+    onReconnect: () -> Unit,
     onLiveViewReady: () -> Unit,
     onBackToSources: () -> Unit,
     onStopSession: () -> Unit,
@@ -63,6 +67,8 @@ internal fun MonitorSessionHost(
     }
     val gateStatus by gate.status.collectAsState()
     val connectionState by connection.collectAsState(initial = ConnectionState.Disconnected)
+    val watchdog = remember(source, scope) { FrameWatchdog(monitorViewModel.frames, scope) }
+    val frameStale by watchdog.stale.collectAsState()
 
     DisposableEffect(source, owner) {
         onDispose {
@@ -92,8 +98,9 @@ internal fun MonitorSessionHost(
         modifier = modifier,
         status = connectionState,
         capture = captureController,
-        onRetry = onRetry,
+        onRetry = onReconnect,
         onBackToSources = onBackToSources,
+        frameStale = frameStale,
         cameraControls = if (controlViewModel.controlsAvailable) {
             { ControlPanel(controlViewModel) }
         } else {
