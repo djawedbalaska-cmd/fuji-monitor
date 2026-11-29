@@ -6,9 +6,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotDisplayed
+import org.junit.Assert.assertFalse
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.performTouchInput
@@ -62,6 +64,25 @@ class MonitorOverlayTest {
     }
 
     @Test
+    fun single_tap_keeps_chrome_visible() {
+        compose.setContent {
+            MaterialTheme {
+                Box(Modifier.fillMaxSize()) {
+                    MonitorScreen(
+                        viewModel = viewModel(),
+                        status = ConnectionState.Connected,
+                        overlayIdleTimeoutMs = 5_000L,
+                    )
+                }
+            }
+        }
+
+        compose.onNodeWithTag(MonitorTestTags.PREVIEW).performTouchInput { click() }
+        compose.onNodeWithTag(MonitorTestTags.TOP_BAR).assertIsDisplayed()
+        compose.onNodeWithTag(MonitorTestTags.BOTTOM_BAR).assertIsDisplayed()
+    }
+
+    @Test
     fun bars_reappear_after_idle_timeout_and_preview_touch() {
         compose.setContent {
             MaterialTheme {
@@ -89,6 +110,33 @@ class MonitorOverlayTest {
     }
 
     @Test
+    fun open_tool_menu_prevents_idle_auto_hide() {
+        compose.setContent {
+            MaterialTheme {
+                Box(Modifier.fillMaxSize()) {
+                    MonitorScreen(
+                        viewModel = viewModel(),
+                        status = ConnectionState.Connected,
+                        overlayIdleTimeoutMs = 1_000L,
+                    )
+                }
+            }
+        }
+
+        compose.onNodeWithTag(MonitorTestTags.TOOLS).performClick()
+        val chromeHidWithMenuOpen = runCatching {
+            compose.waitUntil(1_200L) {
+                runCatching {
+                    compose.onNodeWithTag(MonitorTestTags.TOP_BAR).assertIsNotDisplayed()
+                }.isSuccess
+            }
+        }.isSuccess
+        assertFalse(chromeHidWithMenuOpen)
+        compose.onNodeWithTag(MonitorTestTags.TOP_BAR).assertIsDisplayed()
+        compose.onNodeWithTag(MonitorTestTags.BOTTOM_BAR).assertIsDisplayed()
+    }
+
+    @Test
     fun video_only_sources_hide_camera_rec_and_cam() {
         compose.setContent {
             MaterialTheme {
@@ -105,7 +153,7 @@ class MonitorOverlayTest {
 
         compose.onNodeWithTag(MonitorTestTags.CAM).assertIsNotDisplayed()
         compose.onNodeWithTag(MonitorTestTags.REC).assertIsNotDisplayed()
-        compose.onNodeWithTag("preview-rec-button").assertIsDisplayed()
+        compose.onNodeWithTag(MonitorTestTags.PREVIEW_REC).assertIsDisplayed()
     }
 
     @Test

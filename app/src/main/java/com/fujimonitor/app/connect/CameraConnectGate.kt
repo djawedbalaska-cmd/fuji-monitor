@@ -41,20 +41,22 @@ class CameraConnectGate(
     init {
         scope.launch {
             connection.collect { state ->
-                timeoutJob?.cancel()
                 when (state) {
                     ConnectionState.Disconnected -> {
+                        timeoutJob?.cancel()
                         sawConnected = false
                         _status.value = CameraConnectStatus.Setup
                     }
                     ConnectionState.Connecting -> {
                         // Every new attempt starts a fresh live-view wait window, including a retry
                         // after the no-frame timeout where the previous handle was still open.
+                        timeoutJob?.cancel()
                         sawConnected = false
                         _status.value = CameraConnectStatus.Connecting
                     }
                     ConnectionState.Connected -> {
                         if (!sawConnected) {
+                            timeoutJob?.cancel()
                             sawConnected = true
                             _status.value = CameraConnectStatus.WaitingForLiveView
                             timeoutJob = launch {
@@ -66,6 +68,7 @@ class CameraConnectGate(
                         }
                     }
                     is ConnectionState.Error -> {
+                        timeoutJob?.cancel()
                         sawConnected = false
                         _status.value = CameraConnectStatus.Error(state.message)
                     }

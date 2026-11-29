@@ -84,6 +84,26 @@ class CameraConnectGateTest {
     }
 
     @Test
+    fun repeated_connected_does_not_cancel_live_view_timeout() = runTest {
+        val connection = MutableSharedFlow<ConnectionState>(extraBufferCapacity = 4)
+        val frames = MutableSharedFlow<ProcessedFrame>()
+        val gate = CameraConnectGate(connection, frames, backgroundScope, noFrameTimeoutMs = 1_000L)
+
+        connection.emit(ConnectionState.Connected)
+        runCurrent()
+        connection.emit(ConnectionState.Connected)
+        runCurrent()
+        assertEquals(CameraConnectStatus.WaitingForLiveView, gate.status.value)
+
+        advanceTimeBy(1_001L)
+        runCurrent()
+        assertEquals(
+            CameraConnectStatus.Error(CameraConnectGate.NO_FRAME_MESSAGE),
+            gate.status.value,
+        )
+    }
+
+    @Test
     fun retry_after_no_frame_timeout_accepts_new_connection_and_frame() = runTest {
         val connection = MutableStateFlow<ConnectionState>(ConnectionState.Disconnected)
         val frames = MutableSharedFlow<ProcessedFrame>()

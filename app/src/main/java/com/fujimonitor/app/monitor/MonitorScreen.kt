@@ -106,7 +106,7 @@ fun MonitorScreen(
     frameStale: Boolean = false,
     /** Camera REC lives on the control channel, never in the phone-side recorder. */
     onCameraRecToggle: () -> Unit = {},
-    /** False for HDMI/UVC and demo sources, which have no camera control channel. */
+    /** False for HDMI/UVC sources, which have no camera control channel. */
     cameraControlsAvailable: Boolean = true,
     /** Test seam for the idle-hide timer; production uses [OVERLAY_IDLE_TIMEOUT_MS]. */
     overlayIdleTimeoutMs: Long = OVERLAY_IDLE_TIMEOUT_MS,
@@ -120,16 +120,27 @@ fun MonitorScreen(
     var viewport by remember { mutableStateOf(Size(1, 1)) }
     var showCameraControls by remember { mutableStateOf(false) }
     var overlaysVisible by remember { mutableStateOf(true) }
+    var menuExpanded by remember { mutableStateOf(false) }
+    var transientCaptureMessage by remember { mutableStateOf<String?>(null) }
     var interactionEpoch by remember { mutableIntStateOf(0) }
 
     fun noteInteraction() {
         interactionEpoch++
     }
 
-    LaunchedEffect(overlaysVisible, showCameraControls, interactionEpoch) {
-        if (!overlaysVisible || showCameraControls) return@LaunchedEffect
+    LaunchedEffect(overlaysVisible, showCameraControls, menuExpanded, interactionEpoch) {
+        if (!overlaysVisible || showCameraControls || menuExpanded) return@LaunchedEffect
         delay(overlayIdleTimeoutMs)
         overlaysVisible = false
+    }
+
+    LaunchedEffect(captureState.error, captureState.status) {
+        val status = captureState.status
+        transientCaptureMessage = captureState.error ?: status
+        if (captureState.error == null && status != null) {
+            delay(3_000L)
+            if (transientCaptureMessage == status) transientCaptureMessage = null
+        }
     }
 
     // Display pixels are derived from the already-processed shared frame. This is only a cheap
@@ -283,6 +294,10 @@ fun MonitorScreen(
                         onCameraRecToggle()
                     },
                     cameraControlsAvailable = cameraControlsAvailable,
+                    onMenuExpandedChange = { expanded ->
+                        if (expanded) noteInteraction()
+                        menuExpanded = expanded
+                    },
                     modifier = Modifier.align(Alignment.BottomCenter),
                 )
 
@@ -300,7 +315,7 @@ fun MonitorScreen(
                 }
             }
 
-            val captureMessage = captureState.error ?: captureState.status
+            val captureMessage = captureState.error ?: transientCaptureMessage
             if (captureMessage != null) {
                 Text(
                     text = captureMessage,
@@ -398,6 +413,7 @@ fun MonitorBottomBar(
     capture: MonitorCaptureControls? = null,
     onCameraRecToggle: () -> Unit = {},
     cameraControlsAvailable: Boolean = true,
+    onMenuExpandedChange: (Boolean) -> Unit = {},
 ) {
     var qualityExpanded by remember { mutableStateOf(false) }
     var toolsExpanded by remember { mutableStateOf(false) }
@@ -422,16 +438,27 @@ fun MonitorBottomBar(
             }
             BarButton("Grab", MonitorTestTags.GRAB, { capture?.onGrabStill?.invoke() })
             Box {
-                BarButton(qualityLabel(quality), MonitorTestTags.QUALITY, { qualityExpanded = true })
+                BarButton(
+                    qualityLabel(quality),
+                    MonitorTestTags.QUALITY,
+                    {
+                        qualityExpanded = true
+                        onMenuExpandedChange(true)
+                    },
+                )
                 DropdownMenu(
                     expanded = qualityExpanded,
-                    onDismissRequest = { qualityExpanded = false },
+                    onDismissRequest = {
+                        qualityExpanded = false
+                        onMenuExpandedChange(toolsExpanded)
+                    },
                 ) {
                     QualityPreset.entries.forEach { preset ->
                         DropdownMenuItem(
                             text = { Text(text = qualityLabel(preset)) },
                             onClick = {
                                 qualityExpanded = false
+                                onMenuExpandedChange(toolsExpanded)
                                 onQualityPicked(preset)
                             },
                         )
@@ -440,10 +467,20 @@ fun MonitorBottomBar(
             }
             BarButton("TC", MonitorTestTags.RESET_TC, onResetTimecode)
             Box {
-                BarButton("Tools", MonitorTestTags.TOOLS, { toolsExpanded = true })
+                BarButton(
+                    "Tools",
+                    MonitorTestTags.TOOLS,
+                    {
+                        toolsExpanded = true
+                        onMenuExpandedChange(true)
+                    },
+                )
                 DropdownMenu(
                     expanded = toolsExpanded,
-                    onDismissRequest = { toolsExpanded = false },
+                    onDismissRequest = {
+                        toolsExpanded = false
+                        onMenuExpandedChange(qualityExpanded)
+                    },
                 ) {
                     ToolId.entries.forEach { id ->
                         DropdownMenuItem(
@@ -459,6 +496,7 @@ fun MonitorBottomBar(
                             },
                             onClick = {
                                 toolsExpanded = false
+                                onMenuExpandedChange(qualityExpanded)
                                 onToggleTool(id)
                             },
                         )

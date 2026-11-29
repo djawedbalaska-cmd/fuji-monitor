@@ -50,8 +50,10 @@ import com.fujimonitor.core.wifi.WifiFujiSource
 import com.fujimonitor.monitor.overlay.OverlayLayoutStore
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 class MainActivity : ComponentActivity() {
 
@@ -148,6 +150,16 @@ internal fun FujiMonitorApp(
     var sessionActive by remember { mutableStateOf(initialScreen != AppScreen.SourcePicker) }
     var connectAttempt by remember { mutableIntStateOf(0) }
     var permissionMessage by remember { mutableStateOf<String?>(null) }
+    val transportMutex = remember { Mutex() }
+    var transportJob by remember { mutableStateOf<Job?>(null) }
+
+    /** Serialize transport operations so Stop can never race a pending Reconnect/connect. */
+    fun runTransportAction(action: suspend () -> Unit) {
+        transportJob?.cancel()
+        transportJob = scope.launch(Dispatchers.IO) {
+            transportMutex.withLock { action() }
+        }
+    }
 
     fun startSession() {
         onStartSession()
@@ -159,7 +171,7 @@ internal fun FujiMonitorApp(
         onStopSession()
         screenOnPreference.onSessionStopped()
         sessionActive = false
-        scope.launch(Dispatchers.IO) { source.disconnect() }
+        runTransportAction { source.disconnect() }
     }
 
     fun backToSources() {
@@ -174,7 +186,7 @@ internal fun FujiMonitorApp(
      * start a second connect from [LaunchedEffect]).
      */
     fun reconnectSource() {
-        scope.launch(Dispatchers.IO) {
+        runTransportAction {
             source.disconnect()
             source.connect()
         }
@@ -200,7 +212,7 @@ internal fun FujiMonitorApp(
     LaunchedEffect(source, sessionActive, connectAttempt) {
         if (sessionActive && connectAttempt > 0) {
             // Wi-Fi setup and USB permission can block; never connect on Main.
-            withContext(Dispatchers.IO) { source.connect() }
+            runTransportAction { source.connect() }
         }
     }
 

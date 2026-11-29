@@ -18,7 +18,9 @@ import com.fujimonitor.core.QualityPreset
 import com.fujimonitor.core.SourceCapabilities
 import com.fujimonitor.core.SourceType
 import com.fujimonitor.monitor.overlay.OverlayLayoutStore
+import java.util.Collections
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
@@ -95,6 +97,39 @@ class AppShellTest {
 
         assertEquals(1, source.connectCalls.get())
         assertEquals(1, source.disconnectCalls.get())
+        assertEquals(listOf("disconnect", "connect"), source.events())
+    }
+
+    @Test
+    fun back_during_reconnect_cancels_the_pending_connect() {
+        val store = OverlayLayoutStore()
+        val switcher = SourceSwitcher(store)
+        val source = SlowRetrySource()
+        switcher.switch(source)
+        val screenOn = ScreenOnSessionController(MonitorService())
+
+        composeTestRule.setContent {
+            FujiMonitorApp(
+                switcher = switcher,
+                store = store,
+                screenOnPreference = screenOn,
+                initialScreen = AppScreen.CameraConnect,
+            )
+        }
+        composeTestRule.onNodeWithText("Retry").performClick()
+        composeTestRule.waitUntil(5_000L) { source.connectStarted.isCompleted }
+
+        composeTestRule.onNodeWithText("Back to sources").performClick()
+        composeTestRule.onNodeWithText("Fuji Monitor").assertIsDisplayed()
+        source.allowConnect.complete(Unit)
+        composeTestRule.waitUntil(5_000L) { source.events().contains("final-disconnect") }
+
+        val events = source.events()
+        assertEquals(-1, events.indexOf("connect-end"))
+        assertEquals(
+            listOf("disconnect", "connect-start", "final-disconnect"),
+            events.filter { it != "connect-end" },
+        )
     }
 }
 
@@ -111,15 +146,56 @@ private class RetrySource : CameraSource {
 
     val connectCalls = AtomicInteger()
     val disconnectCalls = AtomicInteger()
+    private val eventLog = Collections.synchronizedList(mutableListOf<String>())
+
+    fun events(): List<String> = synchronized(eventLog) { eventLog.toList() }
 
     override suspend fun connect(): Result<Unit> {
+        eventLog.add("connect")
         connectCalls.incrementAndGet()
         connectionState.value = ConnectionState.Connected
         return Result.success(Unit)
     }
 
     override fun disconnect() {
+        eventLog.add("disconnect")
         disconnectCalls.incrementAndGet()
+        connectionState.value = ConnectionState.Disconnected
+    }
+
+    override suspend fun setQuality(preset: QualityPreset): Result<Unit> = Result.success(Unit)
+    override suspend fun send(command: CameraCommand): Result<Unit> = Result.success(Unit)
+    override suspend fun readProperties(): Map<CameraProperty, PropertyValue> = emptyMap()
+}
+
+private class SlowRetrySource : CameraSource {
+    override val type = SourceType.WIFI
+    override val capabilities = SourceCapabilities(
+        controlsAvailable = true,
+        supportedQualities = QualityPreset.entries.toList(),
+        fps = 25f,
+    )
+    override val frames: Flow<PreviewFrame> = emptyFlow()
+    override val connectionState = MutableStateFlow<ConnectionState>(ConnectionState.Disconnected)
+    override val propertyEvents: Flow<CameraProperty> = emptyFlow()
+
+    val connectStarted = CompletableDeferred<Unit>()
+    val allowConnect = CompletableDeferred<Unit>()
+    private val eventLog = Collections.synchronizedList(mutableListOf<String>())
+
+    fun events(): List<String> = synchronized(eventLog) { eventLog.toList() }
+
+    override suspend fun connect(): Result<Unit> {
+        eventLog.add("connect-start")
+        connectStarted.complete(Unit)
+        allowConnect.await()
+        eventLog.add("connect-end")
+        connectionState.value = ConnectionState.Connected
+        return Result.success(Unit)
+    }
+
+    override fun disconnect() {
+        eventLog.add(if (connectStarted.isCompleted) "final-disconnect" else "disconnect")
         connectionState.value = ConnectionState.Disconnected
     }
 
