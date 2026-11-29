@@ -107,6 +107,7 @@ internal fun MonitorSessionHost(
             null
         },
         onCameraRecToggle = controlViewModel::onRecToggle,
+        cameraControlsAvailable = controlViewModel.controlsAvailable,
     )
 }
 

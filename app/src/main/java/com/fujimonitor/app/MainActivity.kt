@@ -5,7 +5,9 @@ import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -62,6 +64,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // The monitor is edge-to-edge; transparent dark scrims keep source pickers readable too.
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+        )
         store = OverlayLayoutStore(getSharedPreferences(PREFERENCES_NAME, MODE_PRIVATE))
         switcher = SourceSwitcher(store)
         monitorService = (application as? MonitorApp)?.monitorService
@@ -161,6 +168,19 @@ internal fun FujiMonitorApp(
         screen = AppScreen.SourcePicker
     }
 
+    /**
+     * User-initiated retry/reconnect: close the old transport first so Wi‑Fi cannot leak a PTP
+     * handle, then issue exactly one connect call without bumping [connectAttempt] (which would
+     * start a second connect from [LaunchedEffect]).
+     */
+    fun reconnectSource() {
+        scope.launch(Dispatchers.IO) {
+            source.disconnect()
+            source.connect()
+        }
+        if (source.type == SourceType.WIFI) screen = AppScreen.CameraConnect
+    }
+
     // Android 13+ needs NEARBY_WIFI_DEVICES (Location is still required for reliable SSID reads).
     // Only a granted result switches to the Wi-Fi source, so denied permissions never connect.
     val requestWifiPermissions =
@@ -192,15 +212,8 @@ internal fun FujiMonitorApp(
             screen = screen,
             connection = source.connectionState,
             captureDirectory = captureDirectory,
-            onRetry = { connectAttempt++ },
-            onReconnect = {
-                // The app owns reconnection so there is exactly one connect call for this action.
-                scope.launch(Dispatchers.IO) {
-                    source.disconnect()
-                    source.connect()
-                }
-                if (source.type == SourceType.WIFI) screen = AppScreen.CameraConnect
-            },
+            onRetry = ::reconnectSource,
+            onReconnect = ::reconnectSource,
             onLiveViewReady = { screen = AppScreen.Monitor },
             onBackToSources = ::backToSources,
             onStopSession = ::stopSession,

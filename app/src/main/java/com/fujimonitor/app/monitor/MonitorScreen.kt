@@ -42,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.PointMode
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -78,9 +79,12 @@ import com.fujimonitor.monitor.render.MonitorSurface
 import com.fujimonitor.monitor.render.Rect
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private const val OVERLAY_IDLE_TIMEOUT_MS = 3_000L
 
 /**
  * Full-screen monitor: the live feed fills the display, chrome floats over it, and every tool
@@ -102,6 +106,10 @@ fun MonitorScreen(
     frameStale: Boolean = false,
     /** Camera REC lives on the control channel, never in the phone-side recorder. */
     onCameraRecToggle: () -> Unit = {},
+    /** False for HDMI/UVC and demo sources, which have no camera control channel. */
+    cameraControlsAvailable: Boolean = true,
+    /** Test seam for the idle-hide timer; production uses [OVERLAY_IDLE_TIMEOUT_MS]. */
+    overlayIdleTimeoutMs: Long = OVERLAY_IDLE_TIMEOUT_MS,
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val processed by viewModel.frames.collectAsState(initial = null as ProcessedFrame?)
@@ -111,6 +119,18 @@ fun MonitorScreen(
     val scope = rememberCoroutineScope()
     var viewport by remember { mutableStateOf(Size(1, 1)) }
     var showCameraControls by remember { mutableStateOf(false) }
+    var overlaysVisible by remember { mutableStateOf(true) }
+    var interactionEpoch by remember { mutableIntStateOf(0) }
+
+    fun noteInteraction() {
+        interactionEpoch++
+    }
+
+    LaunchedEffect(overlaysVisible, showCameraControls, interactionEpoch) {
+        if (!overlaysVisible || showCameraControls) return@LaunchedEffect
+        delay(overlayIdleTimeoutMs)
+        overlaysVisible = false
+    }
 
     // Display pixels are derived from the already-processed shared frame. This is only a cheap
     // copy into a PreviewFrame for the GL host, never a second RenderPipeline invocation.
@@ -151,8 +171,19 @@ fun MonitorScreen(
                 Box(
                     modifier = Modifier
                         .matchParentSize()
-                        .pointerInput(frameSize, viewport) {
-                            detectTapGestures { tap -> viewModel.onTap(tap, frameRect) }
+                        .semantics { testTag = MonitorTestTags.PREVIEW }
+                        .pointerInput(frameSize, viewport, overlaysVisible) {
+                            detectTapGestures(
+                                onDoubleTap = {
+                                    noteInteraction()
+                                    overlaysVisible = !overlaysVisible
+                                },
+                                onTap = { tap ->
+                                    noteInteraction()
+                                    if (!overlaysVisible) overlaysVisible = true
+                                    viewModel.onTap(tap, frameRect)
+                                },
+                            )
                         },
                 ) {
                     MonitorSurface(displayFrames, Modifier.matchParentSize())
@@ -164,68 +195,124 @@ fun MonitorScreen(
                         frameRect = frameRect,
                         modifier = Modifier.matchParentSize(),
                     )
-                    uiState.windows.values.filter { it.visible }.forEach { window ->
-                        ToolWindow(
-                            state = window,
-                            title = window.id.name,
-                            onMove = { x, y -> viewModel.moveTool(window.id, x, y) },
-                            onResize = { width, height -> viewModel.resizeTool(window.id, width, height) },
-                            onOpacityChange = { viewModel.setToolOpacity(window.id, it) },
-                            onClose = { viewModel.toggleTool(window.id) },
-                        ) {
-                            ToolContent(
-                                id = window.id,
-                                frame = processed,
-                                scopes = scopes,
-                                state = uiState,
-                                frameRect = frameRect,
-                                viewport = viewport,
-                                viewModel = viewModel,
-                            )
+                    if (overlaysVisible) {
+                        uiState.windows.values.filter { it.visible }.forEach { window ->
+                            ToolWindow(
+                                state = window,
+                                title = window.id.name,
+                                onMove = { x, y ->
+                                    noteInteraction()
+                                    viewModel.moveTool(window.id, x, y)
+                                },
+                                onResize = { width, height ->
+                                    noteInteraction()
+                                    viewModel.resizeTool(window.id, width, height)
+                                },
+                                onOpacityChange = {
+                                    noteInteraction()
+                                    viewModel.setToolOpacity(window.id, it)
+                                },
+                                onClose = {
+                                    noteInteraction()
+                                    viewModel.toggleTool(window.id)
+                                },
+                            ) {
+                                ToolContent(
+                                    id = window.id,
+                                    frame = processed,
+                                    scopes = scopes,
+                                    state = uiState,
+                                    frameRect = frameRect,
+                                    viewport = viewport,
+                                    viewModel = viewModel,
+                                    onInteract = ::noteInteraction,
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            MonitorTopBar(
-                status = status,
-                timecode = uiState.timecode,
-                modifier = Modifier.align(Alignment.TopCenter),
-            )
+            if (overlaysVisible) {
+                MonitorTopBar(
+                    status = status,
+                    timecode = uiState.timecode,
+                    modifier = Modifier.align(Alignment.TopCenter),
+                )
 
-            MonitorBottomBar(
-                state = uiState,
-                quality = uiState.quality,
-                onQualityPicked = { preset ->
-                    scope.launch { viewModel.setQuality(preset) }
-                },
-                onPickLut = { lutLauncher.launch("*/*") },
-                onToggleTool = { viewModel.toggleTool(it) },
-                onResetTimecode = viewModel::resetTimecode,
-                onToggleCameraControls = { showCameraControls = !showCameraControls },
-                onRetry = onRetry,
-                capture = MonitorCaptureControls(
-                    state = captureState,
-                    onToggleRecording = { capture.toggleRecording(viewModel.cleanFrames) },
-                    onGrabStill = {
-                        scope.launch { capture.grabStill(processed?.scopeSource) }
+                MonitorBottomBar(
+                    state = uiState,
+                    quality = uiState.quality,
+                    onQualityPicked = { preset ->
+                        noteInteraction()
+                        scope.launch { viewModel.setQuality(preset) }
                     },
-                ),
-                onCameraRecToggle = onCameraRecToggle,
-                modifier = Modifier.align(Alignment.BottomCenter),
-            )
+                    onPickLut = {
+                        noteInteraction()
+                        lutLauncher.launch("*/*")
+                    },
+                    onToggleTool = {
+                        noteInteraction()
+                        viewModel.toggleTool(it)
+                    },
+                    onResetTimecode = {
+                        noteInteraction()
+                        viewModel.resetTimecode()
+                    },
+                    onToggleCameraControls = {
+                        noteInteraction()
+                        showCameraControls = !showCameraControls
+                    },
+                    onRetry = {
+                        noteInteraction()
+                        onRetry()
+                    },
+                    capture = MonitorCaptureControls(
+                        state = captureState,
+                        onToggleRecording = {
+                            noteInteraction()
+                            capture.toggleRecording(viewModel.cleanFrames)
+                        },
+                        onGrabStill = {
+                            noteInteraction()
+                            scope.launch { capture.grabStill(processed?.scopeSource) }
+                        },
+                    ),
+                    onCameraRecToggle = {
+                        noteInteraction()
+                        onCameraRecToggle()
+                    },
+                    cameraControlsAvailable = cameraControlsAvailable,
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                )
 
-            if (showCameraControls && cameraControls != null) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .padding(end = 8.dp)
-                        .background(MonitorPalette.Panel, RoundedCornerShape(6.dp))
-                        .border(1.dp, MonitorPalette.Border, RoundedCornerShape(6.dp))
-                        .padding(8.dp),
-                ) {
-                    cameraControls()
+                if (showCameraControls && cameraControls != null) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .padding(end = 8.dp)
+                            .background(MonitorPalette.Panel, RoundedCornerShape(6.dp))
+                            .border(1.dp, MonitorPalette.Border, RoundedCornerShape(6.dp))
+                            .padding(8.dp),
+                    ) {
+                        cameraControls()
+                    }
                 }
+            }
+
+            val captureMessage = captureState.error ?: captureState.status
+            if (captureMessage != null) {
+                Text(
+                    text = captureMessage,
+                    color = if (captureState.error != null) MonitorPalette.Rec else MonitorPalette.Muted,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.sp,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 52.dp)
+                        .background(MonitorPalette.Panel)
+                        .semantics { testTag = MonitorTestTags.CAPTURE_STATUS },
+                )
             }
 
             if (frameStale) {
@@ -253,6 +340,7 @@ fun MonitorTopBar(
     }
     Row(
         modifier = modifier
+            .semantics { testTag = MonitorTestTags.TOP_BAR }
             .fillMaxWidth()
             .background(MonitorPalette.Panel)
             .border(1.dp, MonitorPalette.Border)
@@ -309,6 +397,7 @@ fun MonitorBottomBar(
     modifier: Modifier = Modifier,
     capture: MonitorCaptureControls? = null,
     onCameraRecToggle: () -> Unit = {},
+    cameraControlsAvailable: Boolean = true,
 ) {
     var qualityExpanded by remember { mutableStateOf(false) }
     var toolsExpanded by remember { mutableStateOf(false) }
@@ -327,8 +416,10 @@ fun MonitorBottomBar(
                 .padding(horizontal = 2.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            BarButton("Cam", MonitorTestTags.CAM, onToggleCameraControls)
-            BarButton("Rec", MonitorTestTags.REC, onCameraRecToggle, MonitorPalette.Rec)
+            if (cameraControlsAvailable) {
+                BarButton("Cam", MonitorTestTags.CAM, onToggleCameraControls)
+                BarButton("Rec", MonitorTestTags.REC, onCameraRecToggle, MonitorPalette.Rec)
+            }
             BarButton("Grab", MonitorTestTags.GRAB, { capture?.onGrabStill?.invoke() })
             Box {
                 BarButton(qualityLabel(quality), MonitorTestTags.QUALITY, { qualityExpanded = true })
@@ -379,7 +470,7 @@ fun MonitorBottomBar(
             capture?.let { controls ->
                 BarButton(
                     label = "PRec",
-                    tag = "preview-rec-button",
+                    tag = MonitorTestTags.PREVIEW_REC,
                     onClick = controls.onToggleRecording,
                     color = if (controls.state.recording) MonitorPalette.Rec else MonitorPalette.Muted,
                 )
@@ -490,6 +581,9 @@ private fun AfBox(
         drawLine(color, Offset(left, bottom), Offset(left, bottom - arm), 2f)
         drawLine(color, Offset(right, bottom), Offset(right - arm, bottom), 2f)
         drawLine(color, Offset(right, bottom), Offset(right, bottom - arm), 2f)
+        // Small centre tick keeps the measured AF point legible inside the open corners.
+        drawLine(color, Offset(centerX - 4f, centerY), Offset(centerX + 4f, centerY), 1f)
+        drawLine(color, Offset(centerX, centerY - 4f), Offset(centerX, centerY + 4f), 1f)
     }
 }
 
@@ -508,6 +602,7 @@ private fun ToolContent(
     frameRect: Rect,
     viewport: Size,
     viewModel: MonitorViewModel,
+    onInteract: () -> Unit,
 ) {
     when (id) {
         // Scope math is done in the ViewModel on Dispatchers.Default; composition only draws
@@ -525,7 +620,7 @@ private fun ToolContent(
         ToolId.PEAKING -> InfoPanel(
             if (state.showPeaking) "Peaking ON" else "Peaking OFF",
         )
-        ToolId.FOCUS_CHECK -> FocusCheck(frame, state.magnifierCrop, viewModel)
+        ToolId.FOCUS_CHECK -> FocusCheck(frame, state.magnifierCrop, viewModel, onInteract)
         ToolId.GUIDES -> GuideCanvas(GuideLayer.lines(GuideStyle.THIRDS, frameRect), viewport)
         ToolId.GRID -> GuideCanvas(GuideLayer.lines(GuideStyle.GRID_4X4, frameRect), viewport)
         ToolId.LUT -> InfoPanel(state.activeLut?.let { "LUT ${it.size}³" } ?: "No .cube loaded")
@@ -612,18 +707,20 @@ private fun VectorscopeCanvas(data: VectorscopeData) {
     Canvas(Modifier.fillMaxSize()) {
         val stepX = size.width / data.size
         val stepY = size.height / data.size
+        val points = ArrayList<Offset>()
         for (y in 0 until data.size) {
             for (x in 0 until data.size) {
-                val count = data.bins[y * data.size + x]
-                if (count > 0) {
-                    drawRect(
-                        color = MonitorPalette.Vector,
-                        topLeft = Offset(x * stepX, y * stepY),
-                        size = androidx.compose.ui.geometry.Size(stepX + 0.5f, stepY + 0.5f),
-                    )
+                if (data.bins[y * data.size + x] > 0) {
+                    points.add(Offset((x + 0.5f) * stepX, (y + 0.5f) * stepY))
                 }
             }
         }
+        drawPoints(
+            points = points,
+            pointMode = PointMode.Points,
+            color = MonitorPalette.Vector,
+            strokeWidth = minOf(stepX, stepY).coerceAtLeast(1f),
+        )
     }
 }
 
@@ -652,6 +749,7 @@ private fun FocusCheck(
     frame: ProcessedFrame?,
     crop: Offset,
     viewModel: MonitorViewModel,
+    onInteract: () -> Unit,
 ) {
     val currentCrop by rememberUpdatedState(crop)
     var image by remember { mutableStateOf<ImageBitmap?>(null) }
@@ -670,6 +768,7 @@ private fun FocusCheck(
             }
             .pointerInput(windowWidth, windowHeight) {
                 detectDragGestures { _, amount ->
+                    onInteract()
                     viewModel.moveMagnifierCrop(
                         Offset(
                             x = (currentCrop.x + amount.x / windowWidth).coerceIn(0f, 1f),
@@ -684,6 +783,21 @@ private fun FocusCheck(
                 drawImage(
                     image = bitmap,
                     dstSize = IntSize(size.width.toInt().coerceAtLeast(1), size.height.toInt().coerceAtLeast(1)),
+                )
+                val cx = size.width / 2f
+                val cy = size.height / 2f
+                val arm = 12f
+                drawLine(
+                    MonitorPalette.Live,
+                    Offset(cx - arm, cy),
+                    Offset(cx + arm, cy),
+                    1f,
+                )
+                drawLine(
+                    MonitorPalette.Live,
+                    Offset(cx, cy - arm),
+                    Offset(cx, cy + arm),
+                    1f,
                 )
             }
         }

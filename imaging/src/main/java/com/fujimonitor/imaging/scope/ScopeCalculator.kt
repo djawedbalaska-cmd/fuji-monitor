@@ -58,8 +58,9 @@ object ScopeCalculator {
 
     /**
      * Chroma distribution on a square grid. U/V use the same coefficients as Rec.709's
-     * chroma axes, normalized to `-0.5..0.5`, with grey at the centre. Fully transparent or
-     * black pixels are ignored, so an empty frame produces an empty scope.
+     * chroma axes, normalized to `-0.5..0.5`, with grey at the centre. Only fully transparent
+     * pixels are skipped; opaque black contributes to the centre bin, so an empty (transparent)
+     * frame produces an empty scope.
      */
     fun vectorscope(frame: PreviewFrame, size: Int = 64): VectorscopeData {
         require(size > 0) { "size must be positive" }

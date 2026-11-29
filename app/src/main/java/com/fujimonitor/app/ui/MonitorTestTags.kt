@@ -13,4 +13,7 @@ object MonitorTestTags {
     const val CAM = "cam-button"
     const val RECONNECT_OVERLAY = "reconnect-overlay"
     const val AF_BOX = "af-box"
+    const val PREVIEW = "preview"
+    const val CAPTURE_STATUS = "capture-status"
+    const val PREVIEW_REC = "preview-rec-button"
 }

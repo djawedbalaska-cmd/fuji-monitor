@@ -47,7 +47,12 @@ class CameraConnectGate(
                         sawConnected = false
                         _status.value = CameraConnectStatus.Setup
                     }
-                    ConnectionState.Connecting -> _status.value = CameraConnectStatus.Connecting
+                    ConnectionState.Connecting -> {
+                        // Every new attempt starts a fresh live-view wait window, including a retry
+                        // after the no-frame timeout where the previous handle was still open.
+                        sawConnected = false
+                        _status.value = CameraConnectStatus.Connecting
+                    }
                     ConnectionState.Connected -> {
                         if (!sawConnected) {
                             sawConnected = true
@@ -60,8 +65,10 @@ class CameraConnectGate(
                             }
                         }
                     }
-                    is ConnectionState.Error -> _status.value =
-                        CameraConnectStatus.Error(state.message)
+                    is ConnectionState.Error -> {
+                        sawConnected = false
+                        _status.value = CameraConnectStatus.Error(state.message)
+                    }
                 }
             }
         }
