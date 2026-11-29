@@ -18,10 +18,10 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -32,20 +32,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.ViewModel
-import androidx.lifecycle.ViewModelProvider
-import com.fujimonitor.app.control.ControlPanel
-import com.fujimonitor.app.control.ControlViewModel
-import com.fujimonitor.app.monitor.MonitorScreen
-import com.fujimonitor.app.monitor.MonitorViewModel
+import com.fujimonitor.app.navigation.AppScreen
 import com.fujimonitor.app.session.MonitorForegroundService
 import com.fujimonitor.app.session.MonitorService
-import com.fujimonitor.app.session.PreviewCaptureController
+import com.fujimonitor.app.session.MonitorSessionHost
 import com.fujimonitor.app.session.ScreenOnSessionController
 import com.fujimonitor.app.session.SourceSwitcher
-import com.fujimonitor.app.session.SourceViewModelStoreOwner
-import com.fujimonitor.core.CameraSource
-import com.fujimonitor.core.ConnectionState
 import com.fujimonitor.core.demo.DemoSource
 import com.fujimonitor.core.uvc.UsbPermissionRequester
 import com.fujimonitor.core.uvc.UvcSource
@@ -76,12 +68,10 @@ class MainActivity : ComponentActivity() {
         screenOnPreference = ScreenOnSessionController(monitorService)
 
         setContent {
-            SourcePickerScreen(
+            FujiMonitorApp(
                 switcher = switcher,
                 store = store,
                 screenOnPreference = screenOnPreference,
-                // Wi-Fi permissions are requested and checked in SourcePickerScreen before this
-                // callback fires, so a denied Android 13+ request never starts a Wi-Fi connect.
                 onWifiSelected = {
                     switcher.switch(WifiFujiSource(JniFujiNative(), WifiConnector(this)))
                 },
@@ -125,32 +115,31 @@ class MainActivity : ComponentActivity() {
 }
 
 /**
- * Source picker plus the session shell. Selecting a transport starts a session, which owns the
- * foreground service and one connection attempt; source switches create fresh ViewModels keyed
- * by the source while the shared [store] preserves every tool window.
+ * Manual source picker plus navigation to the dedicated connect page and full-screen monitor.
+ *
+ * [initialScreen] is a test seam: the app itself always starts on [AppScreen.SourcePicker]. A
+ * non-picker initial screen does not bump [connectAttempt], so tests never auto-connect.
  */
 @Composable
-fun SourcePickerScreen(
+internal fun FujiMonitorApp(
     switcher: SourceSwitcher,
     store: OverlayLayoutStore,
     screenOnPreference: ScreenOnSessionController,
-    onWifiSelected: () -> Unit,
-    onUvcSelected: () -> Unit,
-    onDemoSelected: () -> Unit,
-    onStartSession: () -> Unit,
-    onStopSession: () -> Unit,
+    initialScreen: AppScreen = AppScreen.SourcePicker,
+    onWifiSelected: () -> Unit = {},
+    onUvcSelected: () -> Unit = {},
+    onDemoSelected: () -> Unit = {},
+    onStartSession: () -> Unit = {},
+    onStopSession: () -> Unit = {},
 ) {
     val source by switcher.source.collectAsState()
-    val connection by source.connectionState.collectAsState(initial = ConnectionState.Disconnected)
-    var sessionActive by remember { mutableStateOf(false) }
     val screenOn by screenOnPreference.enabled.collectAsState()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    var screen by remember { mutableStateOf(initialScreen) }
+    var sessionActive by remember { mutableStateOf(initialScreen != AppScreen.SourcePicker) }
+    var connectAttempt by remember { mutableIntStateOf(0) }
     var permissionMessage by remember { mutableStateOf<String?>(null) }
-
-    fun connect() {
-        scope.launch(Dispatchers.IO) { source.connect() }
-    }
 
     fun startSession() {
         onStartSession()
@@ -165,8 +154,14 @@ fun SourcePickerScreen(
         scope.launch(Dispatchers.IO) { source.disconnect() }
     }
 
-    // Android 13+ needs NEARBY_WIFI_DEVICES (with location kept as a fallback for SSID reads).
-    // Only a granted result switches to the Wi-Fi source, so LaunchedEffect cannot connect early.
+    fun backToSources() {
+        stopSession()
+        connectAttempt = 0
+        screen = AppScreen.SourcePicker
+    }
+
+    // Android 13+ needs NEARBY_WIFI_DEVICES (Location is still required for reliable SSID reads).
+    // Only a granted result switches to the Wi-Fi source, so denied permissions never connect.
     val requestWifiPermissions =
         rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
             val sdk = Build.VERSION.SDK_INT
@@ -174,16 +169,35 @@ fun SourcePickerScreen(
                 permissionMessage = null
                 onWifiSelected()
                 startSession()
+                connectAttempt++
+                screen = AppScreen.CameraConnect
             } else {
                 permissionMessage = WifiPermissionPolicy.denialMessage(sdk)
             }
         }
 
-    LaunchedEffect(source, sessionActive) {
-        if (sessionActive) {
+    LaunchedEffect(source, sessionActive, connectAttempt) {
+        if (sessionActive && connectAttempt > 0) {
             // Wi-Fi setup and USB permission can block; never connect on Main.
             withContext(Dispatchers.IO) { source.connect() }
         }
+    }
+
+    if (screen != AppScreen.SourcePicker) {
+        val captureDirectory = remember { File(context.filesDir, "captures") }
+        MonitorSessionHost(
+            source = source,
+            store = store,
+            screen = screen,
+            connection = source.connectionState,
+            captureDirectory = captureDirectory,
+            onRetry = { connectAttempt++ },
+            onLiveViewReady = { screen = AppScreen.Monitor },
+            onBackToSources = ::backToSources,
+            onStopSession = ::stopSession,
+            modifier = Modifier.fillMaxSize(),
+        )
+        return
     }
 
     MaterialTheme {
@@ -201,17 +215,31 @@ fun SourcePickerScreen(
                         )
                     },
                 ) { Text("Wi‑Fi") }
-                Button(onClick = { onUvcSelected(); startSession() }) { Text("HDMI / UVC") }
-                Button(onClick = { onDemoSelected(); startSession() }) { Text("Demo") }
+                Button(
+                    onClick = {
+                        onUvcSelected()
+                        startSession()
+                        connectAttempt++
+                        screen = AppScreen.Monitor
+                    },
+                ) { Text("HDMI / UVC") }
+                Button(
+                    onClick = {
+                        onDemoSelected()
+                        startSession()
+                        connectAttempt++
+                        screen = AppScreen.Monitor
+                    },
+                ) { Text("Demo") }
             }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Button(onClick = { startSession() }, enabled = !sessionActive) {
+                Button(onClick = ::startSession, enabled = !sessionActive) {
                     Text("Start session")
                 }
-                Button(onClick = { stopSession() }, enabled = sessionActive) {
+                Button(onClick = ::stopSession, enabled = sessionActive) {
                     Text("Stop session")
                 }
                 FilterChip(
@@ -224,74 +252,6 @@ fun SourcePickerScreen(
             permissionMessage?.let { message ->
                 Text(text = message, color = Color(0xFFFF8A80))
             }
-
-            if (sessionActive) {
-                // A source switch produces a new owner, so ViewModels and capture state are
-                // scoped to that source while the shared [store] preserves every tool window.
-                val captureDirectory = remember { File(context.filesDir, "captures") }
-                val viewModelOwner = remember(source) { SourceViewModelStoreOwner() }
-                val monitorViewModel = remember(source, viewModelOwner, store) {
-                    ViewModelProvider(
-                        viewModelOwner,
-                        monitorViewModelFactory(source, store),
-                    )[MonitorViewModel::class.java]
-                }
-                val controlViewModel = remember(source) { ControlViewModel(source) }
-                val captureController = remember(source, captureDirectory) {
-                    PreviewCaptureController(source, captureDirectory)
-                }
-                DisposableEffect(source, viewModelOwner) {
-                    onDispose {
-                        controlViewModel.dispose()
-                        captureController.dispose()
-                        // Clearing the owner calls onCleared(); the ViewModel cancels its own
-                        // viewModelScope. The Activity must not cancel that scope directly.
-                        viewModelOwner.clear()
-                    }
-                }
-
-                MonitorScreen(
-                    viewModel = monitorViewModel,
-                    modifier = Modifier.weight(1f),
-                    capture = captureController,
-                    trailingControls = {
-                        Text(
-                            text = connection.label(),
-                            color = Color.White,
-                            style = MaterialTheme.typography.labelSmall,
-                        )
-                        if (connection is ConnectionState.Connecting ||
-                            connection is ConnectionState.Error ||
-                            connection is ConnectionState.Disconnected
-                        ) {
-                            Button(onClick = { connect() }) { Text("Reconnect") }
-                        }
-                    },
-                )
-                if (controlViewModel.controlsAvailable) {
-                    ControlPanel(controlViewModel)
-                }
-            }
         }
     }
-}
-
-@Suppress("UNCHECKED_CAST")
-private fun monitorViewModelFactory(
-    source: CameraSource,
-    store: OverlayLayoutStore,
-): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
-    override fun <T : ViewModel> create(modelClass: Class<T>): T {
-        if (modelClass.isAssignableFrom(MonitorViewModel::class.java)) {
-            return MonitorViewModel(source, store) as T
-        }
-        throw IllegalArgumentException("Unknown ViewModel: $modelClass")
-    }
-}
-
-private fun ConnectionState.label(): String = when (this) {
-    ConnectionState.Disconnected -> "Disconnected"
-    ConnectionState.Connecting -> "Connecting…"
-    ConnectionState.Connected -> "Connected"
-    is ConnectionState.Error -> "Error: $message"
 }
