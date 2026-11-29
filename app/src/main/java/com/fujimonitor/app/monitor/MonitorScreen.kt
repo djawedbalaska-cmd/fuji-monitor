@@ -158,6 +158,11 @@ fun MonitorScreen(
                 }
 
                 Box(Modifier.matchParentSize()) {
+                    AfBox(
+                        afPoint = uiState.afPoint,
+                        frameRect = frameRect,
+                        modifier = Modifier.matchParentSize(),
+                    )
                     uiState.windows.values.filter { it.visible }.forEach { window ->
                         ToolWindow(
                             state = window,
@@ -456,6 +461,34 @@ private fun MonitorReconnectOverlay(
             Button(onClick = onRetry) { Text("Reconnect") }
             Button(onClick = onBackToSources) { Text("Back to sources") }
         }
+    }
+}
+
+/** Corners-only AF frame: it shows the last valid tap without covering the subject. */
+@Composable
+private fun AfBox(
+    afPoint: Offset,
+    frameRect: Rect,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier.semantics { testTag = MonitorTestTags.AF_BOX }) {
+        val centerX = frameRect.left + (frameRect.right - frameRect.left) * afPoint.x
+        val centerY = frameRect.top + (frameRect.bottom - frameRect.top) * afPoint.y
+        val half = 28f
+        val arm = 12f
+        val color = MonitorPalette.Text
+        val left = centerX - half
+        val right = centerX + half
+        val top = centerY - half
+        val bottom = centerY + half
+        drawLine(color, Offset(left, top), Offset(left + arm, top), 2f)
+        drawLine(color, Offset(left, top), Offset(left, top + arm), 2f)
+        drawLine(color, Offset(right, top), Offset(right - arm, top), 2f)
+        drawLine(color, Offset(right, top), Offset(right, top + arm), 2f)
+        drawLine(color, Offset(left, bottom), Offset(left + arm, bottom), 2f)
+        drawLine(color, Offset(left, bottom), Offset(left, bottom - arm), 2f)
+        drawLine(color, Offset(right, bottom), Offset(right - arm, bottom), 2f)
+        drawLine(color, Offset(right, bottom), Offset(right, bottom - arm), 2f)
     }
 }
 

@@ -54,6 +54,8 @@ data class MonitorUiState(
     val quality: QualityPreset = QualityPreset.HIGH,
     /** Normalised focus-check crop centre; moved by the magnifier, never by an AF tap. */
     val magnifierCrop: Offset = Offset.Zero,
+    /** Last AF point inside the picture, drawn as a corners-only box over the preview. */
+    val afPoint: Offset = Offset(0.5f, 0.5f),
 )
 
 /** Scope values for one processed frame; a field is null unless its window is visible. */
@@ -224,6 +226,11 @@ class MonitorViewModel(
             return
         }
         val normalized = FrameGeometry.mapPoint(point, frameRect)
+        val inside = Offset(
+            normalized.x.coerceIn(0f, 1f),
+            normalized.y.coerceIn(0f, 1f),
+        )
+        setAfPoint(inside)
         viewModelScope.launch {
             source.send(
                 CameraCommand.SetAFPoint(
@@ -232,6 +239,12 @@ class MonitorViewModel(
                 ),
             )
         }
+    }
+
+    /** Records the AF target for the corners-only overlay after a valid inside-frame tap. */
+    fun setAfPoint(point: Offset) {
+        val af = Offset(point.x.coerceIn(0f, 1f), point.y.coerceIn(0f, 1f))
+        _uiState.update { it.copy(afPoint = af) }
     }
 
     /**
