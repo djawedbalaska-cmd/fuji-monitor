@@ -15,6 +15,7 @@ import com.fujimonitor.imaging.pipeline.RenderPipeline
 import com.fujimonitor.imaging.scope.HistogramData
 import com.fujimonitor.imaging.scope.ParadeData
 import com.fujimonitor.imaging.scope.ScopeCalculator
+import com.fujimonitor.imaging.scope.VectorscopeData
 import com.fujimonitor.imaging.scope.WaveformData
 import com.fujimonitor.monitor.overlay.OverlayLayoutStore
 import com.fujimonitor.monitor.overlay.OverlayLimits
@@ -63,6 +64,7 @@ data class ScopeSnapshot(
     val waveform: WaveformData? = null,
     val histogram: HistogramData? = null,
     val parade: ParadeData? = null,
+    val vectorscope: VectorscopeData? = null,
 )
 
 /**
@@ -161,13 +163,18 @@ class MonitorViewModel(
                 } else {
                     null
                 },
+                vectorscope = if (windows[ToolId.VECTORSCOPE]?.visible == true) {
+                    ScopeCalculator.vectorscope(cleanFrame)
+                } else {
+                    null
+                },
             )
         }
         .flowOn(Dispatchers.Default)
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(SHARE_STOP_TIMEOUT_MS),
-            initialValue = ScopeSnapshot(null, null, null),
+            initialValue = ScopeSnapshot(),
         )
 
     init {
@@ -307,7 +314,7 @@ class MonitorViewModel(
             val placement = defaultPlacement(id)
             ToolWindowState(
                 id = id,
-                visible = false,
+                visible = id in CORNER_SCOPES,
                 x = placement.x,
                 y = placement.y,
                 width = placement.width,
@@ -316,9 +323,10 @@ class MonitorViewModel(
         }
 
     private fun defaultPlacement(id: ToolId): Placement = when (id) {
-        ToolId.WAVEFORM -> Placement(0.02f, 0.62f, 0.44f, 0.30f)
-        ToolId.HISTOGRAM -> Placement(0.48f, 0.62f, 0.30f, 0.30f)
-        ToolId.PARADE -> Placement(0.02f, 0.30f, 0.44f, 0.30f)
+        ToolId.WAVEFORM -> Placement(0.02f, 0.10f, 0.28f, 0.18f)
+        ToolId.HISTOGRAM -> Placement(0.70f, 0.10f, 0.28f, 0.18f)
+        ToolId.PARADE -> Placement(0.02f, 0.70f, 0.28f, 0.18f)
+        ToolId.VECTORSCOPE -> Placement(0.70f, 0.70f, 0.28f, 0.18f)
         ToolId.FALSE_COLOR -> Placement(0.80f, 0.02f, 0.18f, 0.14f)
         ToolId.ZEBRA -> Placement(0.80f, 0.17f, 0.18f, 0.14f)
         ToolId.PEAKING -> Placement(0.80f, 0.32f, 0.18f, 0.14f)
@@ -331,5 +339,11 @@ class MonitorViewModel(
 
     private companion object {
         const val SHARE_STOP_TIMEOUT_MS = 5_000L
+        val CORNER_SCOPES = setOf(
+            ToolId.WAVEFORM,
+            ToolId.HISTOGRAM,
+            ToolId.PARADE,
+            ToolId.VECTORSCOPE,
+        )
     }
 }

@@ -56,6 +56,39 @@ object ScopeCalculator {
         return ParadeData(columns, bins, r, g, b)
     }
 
+    /**
+     * Chroma distribution on a square grid. U/V use the same coefficients as Rec.709's
+     * chroma axes, normalized to `-0.5..0.5`, with grey at the centre. Fully transparent or
+     * black pixels are ignored, so an empty frame produces an empty scope.
+     */
+    fun vectorscope(frame: PreviewFrame, size: Int = 64): VectorscopeData {
+        require(size > 0) { "size must be positive" }
+        requireFrame(frame)
+        val bins = IntArray(size * size)
+        val pixels = frame.pixels
+        val width = frame.size.width
+        val pixelCount = width * frame.size.height
+        val sampleCount =
+            if (pixelCount < MIN_SUBSAMPLED_PIXELS) pixelCount else pixelCount / SUBSAMPLE_DIVISOR
+        var sample = 0
+        while (sample < sampleCount) {
+            val index = (sample.toLong() * pixelCount / sampleCount).toInt()
+            val pixel = pixels[index]
+            if (pixel and 0xFF000000.toInt() != 0) {
+                val r = pixel shr 16 and 0xFF
+                val g = pixel shr 8 and 0xFF
+                val b = pixel and 0xFF
+                val u = (-0.169 * r - 0.331 * g + 0.5 * b) / CHANNEL_MAX
+                val v = (0.5 * r - 0.419 * g - 0.081 * b) / CHANNEL_MAX
+                val x = ((u + 0.5) * size).toInt().coerceIn(0, size - 1)
+                val y = ((0.5 - v) * size).toInt().coerceIn(0, size - 1)
+                bins[y * size + x]++
+            }
+            sample++
+        }
+        return VectorscopeData(bins, size)
+    }
+
     /** Inlined so the hot loop creates no lambda or iterator objects. */
     private inline fun forEachSample(
         frame: PreviewFrame,

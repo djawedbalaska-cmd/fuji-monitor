@@ -15,6 +15,7 @@ enum class ToolId {
     GRID,
     LUT,
     TIMECODE,
+    VECTORSCOPE,
 }
 
 /** Persisted geometry and appearance of one floating tool window. */

@@ -56,9 +56,10 @@ class MonitorViewModelTest {
     fun toggles_window_and_persists_layout() = runTest {
         val vm = MonitorViewModel(DemoSource(25), OverlayLayoutStore())
         try {
-            assertFalse(vm.uiState.value.windows[ToolId.WAVEFORM]!!.visible)
-            vm.toggleTool(ToolId.WAVEFORM)
+            // Corner scopes start visible; a tap on the tool turns it off.
             assertTrue(vm.uiState.value.windows[ToolId.WAVEFORM]!!.visible)
+            vm.toggleTool(ToolId.WAVEFORM)
+            assertFalse(vm.uiState.value.windows[ToolId.WAVEFORM]!!.visible)
             vm.moveTool(ToolId.WAVEFORM, 0.7f, 0.2f)
             assertEquals(0.7f, OverlayLayoutStore().load()[ToolId.WAVEFORM]!!.x)
         } finally {
@@ -117,25 +118,38 @@ class MonitorViewModelTest {
         val vm = MonitorViewModel(DemoSource(25), OverlayLayoutStore())
         try {
             // No subscriber yet: stateIn's initial snapshot has no computed scopes.
-            assertEquals(ScopeSnapshot(null, null, null), vm.scopes.value)
+            assertEquals(ScopeSnapshot(), vm.scopes.value)
 
-            vm.toggleTool(ToolId.WAVEFORM)
-            val waveformOnly = runBlocking {
-                withTimeout(2_000L) { vm.scopes.first { it.waveform != null } }
-            }
-            assertNotNull(waveformOnly.waveform)
-            assertNull(waveformOnly.histogram)
-            assertNull(waveformOnly.parade)
-
-            vm.toggleTool(ToolId.HISTOGRAM)
-            val waveformAndHistogram = runBlocking {
+            // All four corner scopes start visible, so one frame fills all four snapshots.
+            val allCorners = runBlocking {
                 withTimeout(2_000L) {
-                    vm.scopes.first { it.waveform != null && it.histogram != null }
+                    vm.scopes.first {
+                        it.waveform != null && it.histogram != null &&
+                            it.parade != null && it.vectorscope != null
+                    }
                 }
             }
-            assertNotNull(waveformAndHistogram.waveform)
-            assertNotNull(waveformAndHistogram.histogram)
-            assertNull(waveformAndHistogram.parade)
+            assertNotNull(allCorners.waveform)
+            assertNotNull(allCorners.histogram)
+            assertNotNull(allCorners.parade)
+            assertNotNull(allCorners.vectorscope)
+
+            // Hiding every scope must stop computing it on subsequent frames.
+            listOf(
+                ToolId.WAVEFORM,
+                ToolId.HISTOGRAM,
+                ToolId.PARADE,
+                ToolId.VECTORSCOPE,
+            ).forEach(vm::toggleTool)
+            val hidden = runBlocking {
+                withTimeout(2_000L) {
+                    vm.scopes.first {
+                        it.waveform == null && it.histogram == null &&
+                            it.parade == null && it.vectorscope == null
+                    }
+                }
+            }
+            assertEquals(ScopeSnapshot(), hidden)
         } finally {
             // Stop DemoSource's frame loop before resetMain() in tearDown().
             vm.viewModelScope.cancel()

@@ -66,6 +66,7 @@ import com.fujimonitor.core.Size
 import com.fujimonitor.imaging.pipeline.ProcessedFrame
 import com.fujimonitor.imaging.scope.HistogramData
 import com.fujimonitor.imaging.scope.ParadeData
+import com.fujimonitor.imaging.scope.VectorscopeData
 import com.fujimonitor.imaging.scope.WaveformData
 import com.fujimonitor.monitor.overlay.GuideLayer
 import com.fujimonitor.monitor.overlay.GuideStyle
@@ -514,6 +515,7 @@ private fun ToolContent(
         ToolId.WAVEFORM -> scopes.waveform?.let { WaveformCanvas(it) }
         ToolId.HISTOGRAM -> scopes.histogram?.let { HistogramCanvas(it) }
         ToolId.PARADE -> scopes.parade?.let { ParadeCanvas(it) }
+        ToolId.VECTORSCOPE -> scopes.vectorscope?.let { VectorscopeCanvas(it) }
         ToolId.FALSE_COLOR -> InfoPanel(
             if (state.showFalseColor) "False color ON" else "False color OFF",
         )
@@ -600,6 +602,26 @@ private fun ParadeCanvas(data: ParadeData) {
                     end = Offset(x, (y + 2f).coerceAtMost(size.height)),
                     strokeWidth = 1f,
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun VectorscopeCanvas(data: VectorscopeData) {
+    Canvas(Modifier.fillMaxSize()) {
+        val stepX = size.width / data.size
+        val stepY = size.height / data.size
+        for (y in 0 until data.size) {
+            for (x in 0 until data.size) {
+                val count = data.bins[y * data.size + x]
+                if (count > 0) {
+                    drawRect(
+                        color = MonitorPalette.Vector,
+                        topLeft = Offset(x * stepX, y * stepY),
+                        size = androidx.compose.ui.geometry.Size(stepX + 0.5f, stepY + 0.5f),
+                    )
+                }
             }
         }
     }
